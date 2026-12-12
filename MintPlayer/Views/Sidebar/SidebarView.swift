@@ -376,10 +376,6 @@ private struct SidebarSelectionConfigurator: NSViewRepresentable {
         nsView.disableNativeSelectionHighlight()
     }
 
-    static func dismantleNSView(_ nsView: HostView, coordinator: ()) {
-        nsView.restoreNativeSelectionHighlight()
-    }
-
     final class HostView: NSView {
         private weak var configuredTableView: NSTableView?
         private var originalSelectionHighlightStyle: NSTableView.SelectionHighlightStyle?
@@ -398,6 +394,7 @@ private struct SidebarSelectionConfigurator: NSViewRepresentable {
             guard let tableView = nearestSourceList() else { return }
 
             if configuredTableView !== tableView {
+                // Restore only when switching lists. Changing the style during teardown reloads SwiftUI rows.
                 restoreNativeSelectionHighlight()
                 configuredTableView = tableView
                 originalSelectionHighlightStyle = tableView.selectionHighlightStyle
@@ -409,7 +406,7 @@ private struct SidebarSelectionConfigurator: NSViewRepresentable {
             }
         }
 
-        func restoreNativeSelectionHighlight() {
+        private func restoreNativeSelectionHighlight() {
             guard let configuredTableView, let originalSelectionHighlightStyle else { return }
             configuredTableView.selectionHighlightStyle = originalSelectionHighlightStyle
             self.configuredTableView = nil
