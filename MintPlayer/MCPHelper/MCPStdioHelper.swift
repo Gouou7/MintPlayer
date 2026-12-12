@@ -1,7 +1,9 @@
 import AppKit
 import CoreFoundation
 import Darwin
+import Dispatch
 import Foundation
+import Logging
 import MCP
 import NIOCore
 import NIOPosix
@@ -30,7 +32,7 @@ struct MCPStdioHelper {
         await server.withMethodHandler(CallTool.self) { parameters in await bridge.call(parameters) }
 
         do {
-            try await server.start(transport: StdioTransport())
+            try await server.start(transport: EventDrivenStdioTransport())
             await server.waitUntilCompleted()
             await server.stop()
             await bridge.stop()
@@ -39,6 +41,85 @@ struct MCPStdioHelper {
             await bridge.stop()
             exit(EXIT_FAILURE)
         }
+    }
+}
+
+private actor EventDrivenStdioTransport: Transport {
+    nonisolated let logger = Logger(label: "mint-player.mcp.stdio", factory: { _ in SwiftLogNoOpLogHandler() })
+
+    private let queue = DispatchQueue(label: "mint-player.mcp.stdio")
+    private let messages = AsyncThrowingStream<Data, Error>.makeStream()
+    private var input: DispatchIO?
+    private var output: DispatchIO?
+
+    func connect() async throws {
+        guard input == nil else { return }
+        guard fcntl(STDIN_FILENO, F_GETFL) >= 0, fcntl(STDOUT_FILENO, F_GETFL) >= 0 else {
+            throw Self.ioError(errno)
+        }
+
+        let input = DispatchIO(type: .stream, fileDescriptor: STDIN_FILENO, queue: queue) { _ in }
+        output = DispatchIO(type: .stream, fileDescriptor: STDOUT_FILENO, queue: queue) { _ in }
+        self.input = input
+        input.setLimit(lowWater: 1)
+
+        var pending = Data()
+        let continuation = messages.continuation
+        input.read(offset: 0, length: .max, queue: queue) { done, bytes, error in
+            if let bytes {
+                var remaining = Data(bytes)
+                while let newline = remaining.firstIndex(of: 0x0A) {
+                    pending.append(contentsOf: remaining[..<newline])
+                    if !pending.isEmpty {
+                        continuation.yield(pending)
+                        pending = Data()
+                    }
+                    remaining = remaining[remaining.index(after: newline)...]
+                }
+                pending.append(remaining)
+            }
+
+            if error != 0 {
+                continuation.finish(throwing: Self.ioError(error))
+            } else if done {
+                continuation.finish()
+            }
+        }
+    }
+
+    func disconnect() async {
+        input?.close(flags: .stop)
+        output?.close(flags: .stop)
+        input = nil
+        output = nil
+        messages.continuation.finish()
+    }
+
+    func send(_ data: Data) async throws {
+        guard let output else { throw Self.ioError(ENOTCONN) }
+
+        var frame = data
+        frame.append(0x0A)
+        let bytes = frame.withUnsafeBytes { DispatchData(bytes: $0) }
+        // The stream channel serializes whole frames, including partial writes.
+        try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in
+            output.write(offset: 0, data: bytes, queue: queue) { done, _, error in
+                guard done else { return }
+                if error == 0 {
+                    completion.resume()
+                } else {
+                    completion.resume(throwing: Self.ioError(error))
+                }
+            }
+        }
+    }
+
+    func receive() -> AsyncThrowingStream<Data, Error> {
+        messages.stream
+    }
+
+    private static func ioError(_ code: Int32) -> MCPError {
+        .transportError(POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO))
     }
 }
 
