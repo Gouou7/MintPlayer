@@ -128,7 +128,6 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .librarySearchable(isEnabled: !isShowingDetail, text: $searchText, prompt: settings.text(.searchSongs))
         .navigationTitle(currentNavigationTitle)
         .toolbar {

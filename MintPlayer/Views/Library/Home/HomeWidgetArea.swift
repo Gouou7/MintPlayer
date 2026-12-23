@@ -240,7 +240,10 @@ private struct HomeListeningWidget: View {
     @Environment(SettingsManager.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var pausedTime: TimeInterval = 0
-    @State private var showsLyrics = false
+    @AppStorage(
+        AppConfiguration.userDefaultsKey("home.listeningWidget.showsLyrics"),
+        store: AppConfiguration.sharedUserDefaults
+    ) private var showsLyrics = false
 
     let suggestedSong: Song?
     let onShowLyrics: () -> Void
@@ -274,7 +277,7 @@ private struct HomeListeningWidget: View {
                 }
             }
             .frame(width: mediaBoxSize, height: mediaBoxSize)
-            .animation(reducesMotion ? nil : .smooth(duration: 0.24), value: showsLyrics)
+            .animation(reducesMotion ? nil : .smooth(duration: 0.28), value: showsLyrics)
 
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -291,25 +294,20 @@ private struct HomeListeningWidget: View {
 
                 HStack(spacing: 8) {
                     Button {
-                        withAnimation(reducesMotion ? nil : .smooth(duration: 0.24)) {
+                        withAnimation(reducesMotion ? nil : .smooth(duration: 0.28)) {
                             showsLyrics.toggle()
                         }
                     } label: {
                         Image(systemName: showsLyrics ? "opticaldisc" : "text.quote")
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(showsLyrics ? MintTheme.invertedForeground : Color.primary.opacity(0.85))
-                            .contentTransition(.symbolEffect(.replace))
+                            .foregroundStyle(Color.primary.opacity(0.85))
+                            .contentTransition(reducesMotion ? .identity : .symbolEffect(.replace))
+                            .animation(reducesMotion ? nil : .smooth(duration: 0.28), value: showsLyrics)
                             .frame(width: 38, height: 38)
-                            .background(
-                                showsLyrics ? Color.primary : Color.primary.opacity(0.08),
-                                in: Circle()
-                            )
+                            .background(Color.primary.opacity(0.10), in: Circle())
                             .overlay {
                                 Circle()
-                                    .strokeBorder(
-                                        showsLyrics ? Color.clear : Color.primary.opacity(0.08),
-                                        lineWidth: 1
-                                    )
+                                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
                             }
                     }
                     .buttonStyle(MintContentButtonStyle(cornerRadius: 19, hoverOutset: 0))

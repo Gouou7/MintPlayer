@@ -16,9 +16,8 @@ struct SidebarView: View {
     @State private var isFolderImporterPresented = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            List(selection: listSelection) {
-                Section {
+        List(selection: listSelection) {
+            Section {
                     ForEach(orderedLibraryItems, id: \.self) { item in
                         SidebarRow(
                             title: item.title(language: settings.effectiveLanguage),
@@ -108,10 +107,10 @@ struct SidebarView: View {
                 }
             }
             .listStyle(.sidebar)
-
-            footer
-        }
-        .fileImporter(
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                footer
+            }
+            .fileImporter(
             isPresented: $isFolderImporterPresented,
             allowedContentTypes: [.folder],
             allowsMultipleSelection: true
