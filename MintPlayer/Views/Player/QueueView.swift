@@ -168,7 +168,7 @@ struct QueueView: View {
             Image(systemName: isCurrent ? "speaker.wave.2.fill" : "music.note")
                 .font(.system(size: 20, weight: .semibold))
                 .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary)
+                .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
                 .frame(width: 26)
             VStack(alignment: .leading, spacing: 2) {
                 Text(song.title).lineLimit(1)

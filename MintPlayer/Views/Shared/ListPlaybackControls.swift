@@ -17,14 +17,26 @@ struct ListPlaybackControls: View {
     var body: some View {
         HStack(spacing: 10) {
             Button(action: playAction) {
-                Label(settings.text(.play), systemImage: "play.fill")
-                    .frame(width: Self.buttonWidth, height: Self.buttonHeight)
+                Label {
+                    Text(settings.text(.play))
+                        .font(.system(size: 13, weight: .medium))
+                } icon: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                .frame(width: Self.buttonWidth, height: Self.buttonHeight)
             }
             .buttonStyle(.borderedProminent)
 
             Button(action: shuffleAction) {
-                Label(settings.text(.shuffle), systemImage: "shuffle")
-                    .frame(width: Self.buttonWidth, height: Self.buttonHeight)
+                Label {
+                    Text(settings.text(.shuffle))
+                        .font(.system(size: 13, weight: .medium))
+                } icon: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                .frame(width: Self.buttonWidth, height: Self.buttonHeight)
             }
             .buttonStyle(.bordered)
         }

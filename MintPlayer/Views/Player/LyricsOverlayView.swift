@@ -202,6 +202,7 @@ struct LyricsOverlayView: View {
                 Image(systemName: "shuffle")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 26, height: 26)
+                    .symbolEffect(.bounce, value: audioPlayer.isShuffleEnabled)
             }
             .buttonStyle(PlaybackToggleButtonStyle(isActive: audioPlayer.isShuffleEnabled))
             .help(settings.text(.shuffle))
@@ -261,6 +262,7 @@ struct LyricsOverlayView: View {
                 Image(systemName: "repeat")
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 26, height: 26)
+                    .symbolEffect(.bounce, value: audioPlayer.isRepeatEnabled)
             }
             .buttonStyle(PlaybackToggleButtonStyle(isActive: audioPlayer.isRepeatEnabled))
             .help(settings.text(.repeatMode))
@@ -822,23 +824,31 @@ private struct PlaybackToggleButtonStyle: ButtonStyle {
         let configuration: Configuration
         let isActive: Bool
         let hoverSize: CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reducesMotion
         @State private var isHovered = false
 
         var body: some View {
             configuration.label
-                .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                .foregroundStyle(isActive ? Color.primary : Color.secondary)
                 .frame(width: hoverSize, height: hoverSize)
+                .scaleEffect(configuration.isPressed && !reducesMotion ? 0.92 : 1)
                 .opacity(configuration.isPressed ? 0.78 : 1)
                 .contentShape(Circle())
                 .background {
                     if configuration.isPressed {
                         Circle()
-                            .fill(MintTheme.pressedFill)
+                            .fill(isActive ? MintTheme.activePressedFill : MintTheme.pressedFill)
                     } else if isHovered {
                         Circle()
-                            .fill(MintTheme.hoverFill)
+                            .fill(isActive ? MintTheme.activeHoverFill : MintTheme.hoverFill)
+                    } else if isActive {
+                        Circle()
+                            .fill(MintTheme.activeFill)
                     }
                 }
+                .animation(reducesMotion ? nil : .snappy(duration: 0.16), value: isHovered)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.12), value: configuration.isPressed)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.18), value: isActive)
                 .onHover { isHovered = $0 }
         }
     }

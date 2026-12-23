@@ -69,35 +69,26 @@ struct PlaybackErrorView: View {
 }
 
 struct LibraryActivityView: View {
+    @EnvironmentObject private var audioPlayer: AudioPlayer
     @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
 
-    var body: some View {
-        VStack(spacing: 8) {
-            if musicLibrary.isScanning {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    if musicLibrary.pendingImports > 0 {
-                        Text(settings.text(.importingFiles, musicLibrary.importedFileCount))
-                    } else {
-                        Text(settings.text(.scanningFiles, processedCount))
-                    }
-                    Spacer()
-                }
-                .font(.callout)
-            }
-            if let message = musicLibrary.lastScanError {
-                OperationErrorView(message: message, retry: musicLibrary.retryFailedOperations) {
-                    musicLibrary.lastScanError = nil
-                }
-            }
-            PlaybackErrorView()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, musicLibrary.isScanning || musicLibrary.lastScanError != nil ? 8 : 0)
+    private var hasBanner: Bool {
+        musicLibrary.lastScanError != nil || audioPlayer.playbackError != nil
     }
 
-    private var processedCount: Int {
-        musicLibrary.librarySources.filter(\.isScanning).reduce(0) { $0 + (musicLibrary.scanProgress[$1.id] ?? 0) }
+    var body: some View {
+        if hasBanner {
+            VStack(spacing: 8) {
+                if let message = musicLibrary.lastScanError {
+                    OperationErrorView(message: message, retry: musicLibrary.retryFailedOperations) {
+                        musicLibrary.lastScanError = nil
+                    }
+                }
+                PlaybackErrorView()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
     }
 }

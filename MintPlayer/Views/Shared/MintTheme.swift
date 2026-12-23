@@ -8,9 +8,12 @@ enum MintTheme {
             .allowsHitTesting(false)
     }
 
-    static let textOnAccent = Color.black
-    static let activeControl = Color.black
-    static let inactiveControl = Color.secondary
+    static let invertedForeground = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
+    })
+    static let activeFill = Color.primary.opacity(0.12)
+    static let activeHoverFill = Color.primary.opacity(0.16)
+    static let activePressedFill = Color.primary.opacity(0.20)
     static let hoverFill = Color.primary.opacity(0.07)
     static let pressedFill = Color.primary.opacity(0.12)
     static let contentHoverStroke = Color.primary.opacity(0.12)
@@ -27,6 +30,7 @@ private struct MintRowHoverModifier: ViewModifier {
     let cornerRadius: CGFloat
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var isHovered = false
 
     func body(content: Content) -> some View {
@@ -38,6 +42,7 @@ private struct MintRowHoverModifier: ViewModifier {
                         .fill(MintTheme.hoverFill)
                 }
             }
+            .animation(reducesMotion ? nil : .easeOut(duration: 0.14), value: isHovered)
             .onHover { isHovered = $0 }
             .onDisappear { isHovered = false }
     }
@@ -65,22 +70,30 @@ struct MintPlainIconButtonStyle: ButtonStyle {
         let inactiveForeground: Color
         let shape: AnyShape
         let hoverSize: CGSize
+        @Environment(\.accessibilityReduceMotion) private var reducesMotion
         @State private var isHovered = false
 
         var body: some View {
             configuration.label
-                .foregroundStyle(isActive ? Color.accentColor : inactiveForeground)
+                .foregroundStyle(isActive ? Color.primary : inactiveForeground)
                 .background {
                     if configuration.isPressed {
-                        shape.fill(MintTheme.pressedFill)
+                        shape.fill(isActive ? MintTheme.activePressedFill : MintTheme.pressedFill)
                             .frame(width: hoverSize.width, height: hoverSize.height)
                     } else if isHovered {
-                        shape.fill(MintTheme.hoverFill)
+                        shape.fill(isActive ? MintTheme.activeHoverFill : MintTheme.hoverFill)
+                            .frame(width: hoverSize.width, height: hoverSize.height)
+                    } else if isActive {
+                        shape.fill(MintTheme.activeFill)
                             .frame(width: hoverSize.width, height: hoverSize.height)
                     }
                 }
+                .scaleEffect(configuration.isPressed && !reducesMotion ? 0.92 : 1)
                 .opacity(configuration.isPressed ? 0.78 : 1)
                 .contentShape(shape)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.16), value: isHovered)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.12), value: configuration.isPressed)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.18), value: isActive)
                 .onHover { isHovered = $0 }
         }
     }
@@ -102,6 +115,7 @@ struct MintContentButtonStyle: ButtonStyle {
         let configuration: Configuration
         let cornerRadius: CGFloat
         let hoverOutset: CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reducesMotion
         @State private var isHovered = false
 
         private var shape: RoundedRectangle {
@@ -123,8 +137,11 @@ struct MintContentButtonStyle: ButtonStyle {
                         shape.stroke(MintTheme.contentHoverStroke, lineWidth: 1)
                     }
                 }
+                .scaleEffect(configuration.isPressed && !reducesMotion ? 0.985 : 1)
                 .opacity(configuration.isPressed ? 0.84 : 1)
                 .contentShape(shape)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.16), value: isHovered)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.12), value: configuration.isPressed)
                 .onHover { isHovered = $0 }
                 .padding(-hoverOutset)
         }

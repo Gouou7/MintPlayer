@@ -18,36 +18,40 @@ struct ArtworkImage: View {
     private let imageTransitionDuration: TimeInterval = 0.28
     
     var body: some View {
-        ZStack {
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .id(displayedCacheKey)
-            } else {
-                Rectangle()
-                    .fill(Color.secondary.opacity(0.16))
+        Color.clear
+            .overlay {
+                ZStack {
+                    if let image {
+                        Image(nsImage: image)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .id(displayedCacheKey)
+                    } else {
+                        Rectangle()
+                            .fill(Color.secondary.opacity(0.16))
 
-                Image(systemName: "rectangle.stack.fill")
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: min(targetSize.width, targetSize.height) * 0.34)
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(.secondary)
-            }
+                        Image(systemName: "rectangle.stack.fill")
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: min(targetSize.width, targetSize.height) * 0.34)
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(.secondary)
+                    }
 
-            if let previousImage {
-                Image(nsImage: previousImage)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .opacity(showsPreviousImage ? 1 : 0)
+                    if let previousImage {
+                        Image(nsImage: previousImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .opacity(showsPreviousImage ? 1 : 0)
+                    }
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .animation(crossfadeChanges ? .easeInOut(duration: imageTransitionDuration) : nil, value: showsPreviousImage)
-        .task(id: cacheKey) {
-            await loadImage(for: cacheKey)
-        }
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .animation(crossfadeChanges ? .easeInOut(duration: imageTransitionDuration) : nil, value: showsPreviousImage)
+            .task(id: cacheKey) {
+                await loadImage(for: cacheKey)
+            }
     }
     
     private var cacheKey: String {
@@ -171,20 +175,48 @@ final class ArtworkCache {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options) else {
             return nil
         }
-        
-        let maxPixelSize = max(64, Int(max(pointSize.width, pointSize.height) * scale))
+
+        let desiredPixelSide = max(64, Int(ceil(max(pointSize.width, pointSize.height) * scale)))
+        var maxPixelSize = desiredPixelSide
+        if let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let rawWidth = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+           let rawHeight = properties[kCGImagePropertyPixelHeight] as? NSNumber {
+            let minEdge = min(rawWidth.intValue, rawHeight.intValue)
+            let maxEdge = max(rawWidth.intValue, rawHeight.intValue)
+            if minEdge > 0 && maxEdge > minEdge {
+                let scaledLongEdge = Int(ceil(Double(desiredPixelSide) * Double(maxEdge) / Double(minEdge)))
+                maxPixelSize = min(max(desiredPixelSide, scaledLongEdge), min(maxEdge, 4096))
+            }
+        }
+
         let thumbnailOptions = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
         ] as CFDictionary
-        
+
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else {
             return nil
         }
-        
-        return NSImage(cgImage: cgImage, size: pointSize)
+
+        let squareImage = centerCroppedSquare(cgImage)
+        let squarePointSide = max(pointSize.width, pointSize.height)
+        return NSImage(cgImage: squareImage, size: CGSize(width: squarePointSide, height: squarePointSide))
+    }
+
+    private static func centerCroppedSquare(_ cgImage: CGImage) -> CGImage {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width != height, width > 0, height > 0 else { return cgImage }
+        let side = min(width, height)
+        let cropRect = CGRect(
+            x: (width - side) / 2,
+            y: (height - side) / 2,
+            width: side,
+            height: side
+        )
+        return cgImage.cropping(to: cropRect) ?? cgImage
     }
     
     private static func cost(for image: NSImage, pointSize: CGSize, scale: CGFloat) -> Int {

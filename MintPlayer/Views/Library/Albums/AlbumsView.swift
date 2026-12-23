@@ -216,7 +216,7 @@ struct AlbumDetailView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Text(settings.artistName(album.artist))
                 .font(.system(size: 24, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(Color.primary.opacity(0.72))
                 .lineLimit(1)
                 .truncationMode(.tail)
 

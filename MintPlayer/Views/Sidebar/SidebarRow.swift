@@ -5,6 +5,7 @@ struct SidebarRow: View {
     let systemImage: String
     let isSelected: Bool
     @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
     init(title: String, systemImage: String, isSelected: Bool = false) {
         self.title = title
@@ -30,11 +31,12 @@ struct SidebarRow: View {
                     .fill(Color.gray.opacity(controlActiveState == .inactive ? 0.12 : 0.20))
             }
         }
+        .animation(reducesMotion ? nil : .snappy(duration: 0.18), value: isSelected)
         .contentShape(Rectangle())
         .mintRowHover(isSelected: isSelected, cornerRadius: 10)
     }
 
     private var iconColor: Color {
-        controlActiveState == .inactive ? .secondary : .accentColor
+        controlActiveState == .inactive || !isSelected ? .secondary : .primary
     }
 }

@@ -31,7 +31,7 @@ struct HomeUpNextWidget: View {
                 HStack(spacing: 6) {
                     Image(systemName: "list.bullet")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                     Text(settings.text(.upNext))
                         .font(.system(size: 13, weight: .semibold))
@@ -125,8 +125,7 @@ struct HomeUpNextWidget: View {
                 GridRow {
                     statCell(
                         value: musicLibrary.favoriteSongs.count,
-                        label: settings.text(.favorites),
-                        usesAccent: musicLibrary.favoriteSongs.count > 0
+                        label: settings.text(.favorites)
                     )
                     statCell(value: totalPlayCount, label: settings.text(.totalPlays))
                 }
@@ -139,11 +138,11 @@ struct HomeUpNextWidget: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func statCell(value: Int, label: String, usesAccent: Bool = false) -> some View {
+    private func statCell(value: Int, label: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("\(value)")
                 .font(.system(size: 18, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(usesAccent ? Color.accentColor : Color.primary)
+                .foregroundStyle(Color.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
             Text(label)

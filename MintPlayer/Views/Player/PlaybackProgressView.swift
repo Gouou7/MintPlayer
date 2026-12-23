@@ -8,6 +8,7 @@ struct PlaybackProgressView: View {
 
     @EnvironmentObject private var settings: SettingsManager
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @ObservedObject private var progress: PlaybackProgress
     @GestureState private var scrubTime: TimeInterval? = nil
     @State private var isHovering = false
@@ -71,7 +72,7 @@ struct PlaybackProgressView: View {
                     .frame(height: trackHeight)
 
                 Capsule()
-                    .fill(style == .lyrics ? Color.white.opacity(0.74) : Color.primary.opacity(0.65))
+                    .fill(style == .lyrics ? Color.white.opacity(0.84) : Color.primary.opacity(0.78))
                     .frame(width: max(progressWidth, progressWidth > 0 ? trackHeight : 0), height: trackHeight)
 
                 Circle()
@@ -82,8 +83,10 @@ struct PlaybackProgressView: View {
                         radius: style == .lyrics ? 4 : 2,
                         y: style == .lyrics ? 2 : 1
                     )
+                    .scaleEffect(showsKnob || reducesMotion ? 1 : 0.6)
                     .position(x: progressWidth, y: hitHeight / 2)
                     .opacity(showsKnob ? 1 : 0)
+                    .animation(reducesMotion ? nil : .snappy(duration: 0.16), value: showsKnob)
             }
             .frame(height: hitHeight)
             .contentShape(Rectangle())

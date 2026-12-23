@@ -207,7 +207,7 @@ private struct HomeQuickActionWidget: View {
             HStack(spacing: 10) {
                 Image(systemName: kind.symbolName)
                     .font(.system(size: 18, weight: .regular))
-                    .foregroundStyle(kind == .favorites && !songs.isEmpty ? Color.accentColor : Color.primary)
+                    .foregroundStyle(Color.primary)
                     .frame(width: 40, height: 40)
                     .background(Color.primary.opacity(0.08), in: Circle())
                     .accessibilityHidden(true)
@@ -291,6 +291,33 @@ private struct HomeListeningWidget: View {
 
                 HStack(spacing: 8) {
                     Button {
+                        withAnimation(reducesMotion ? nil : .smooth(duration: 0.24)) {
+                            showsLyrics.toggle()
+                        }
+                    } label: {
+                        Image(systemName: showsLyrics ? "opticaldisc" : "text.quote")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(showsLyrics ? MintTheme.invertedForeground : Color.primary.opacity(0.85))
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 38, height: 38)
+                            .background(
+                                showsLyrics ? Color.primary : Color.primary.opacity(0.08),
+                                in: Circle()
+                            )
+                            .overlay {
+                                Circle()
+                                    .strokeBorder(
+                                        showsLyrics ? Color.clear : Color.primary.opacity(0.08),
+                                        lineWidth: 1
+                                    )
+                            }
+                    }
+                    .buttonStyle(MintContentButtonStyle(cornerRadius: 19, hoverOutset: 0))
+                    .help(settings.text(showsLyrics ? .showArtwork : .showLyrics))
+                    .accessibilityLabel(settings.text(showsLyrics ? .showArtwork : .showLyrics))
+                    .accessibilityAddTraits(showsLyrics ? .isSelected : [])
+
+                    Button {
                         guard let song else { return }
                         if audioPlayer.isPlaying {
                             audioPlayer.next()
@@ -320,33 +347,6 @@ private struct HomeListeningWidget: View {
                     .disabled(song == nil || musicLibrary.songs.isEmpty)
                     .help(song == nil ? settings.text(.noSongsYet) : (audioPlayer.isPlaying ? buttonTitle : playbackCaption))
                     .accessibilityLabel(buttonTitle)
-
-                    Button {
-                        withAnimation(reducesMotion ? nil : .smooth(duration: 0.24)) {
-                            showsLyrics.toggle()
-                        }
-                    } label: {
-                        Image(systemName: showsLyrics ? "opticaldisc" : "text.quote")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(showsLyrics ? Color.accentColor : Color.primary.opacity(0.85))
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 38, height: 38)
-                            .background(
-                                showsLyrics ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08),
-                                in: Circle()
-                            )
-                            .overlay {
-                                Circle()
-                                    .strokeBorder(
-                                        showsLyrics ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
-                                        lineWidth: 1
-                                    )
-                            }
-                    }
-                    .buttonStyle(MintContentButtonStyle(cornerRadius: 19, hoverOutset: 0))
-                    .help(settings.text(showsLyrics ? .showArtwork : .showLyrics))
-                    .accessibilityLabel(settings.text(showsLyrics ? .showArtwork : .showLyrics))
-                    .accessibilityAddTraits(showsLyrics ? .isSelected : [])
                 }
             }
             .frame(maxWidth: .infinity, minHeight: mediaBoxSize, maxHeight: mediaBoxSize, alignment: .topLeading)

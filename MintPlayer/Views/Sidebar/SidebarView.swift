@@ -118,6 +118,7 @@ struct SidebarView: View {
                     CollapsibleSidebarHeader(
                         title: settings.text(.foldersSection),
                         isExpanded: $isFoldersExpanded,
+                        isLoading: musicLibrary.isScanning,
                         addSystemImage: "plus",
                         addHelp: settings.text(.addMusicFolder),
                         addAction: importFolder

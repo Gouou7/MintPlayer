@@ -3,15 +3,17 @@ import SwiftUI
 struct CollapsibleSidebarHeader: View {
     let title: String
     @Binding var isExpanded: Bool
+    var isLoading = false
     var addSystemImage: String?
     var addHelp: String?
     var addAction: (() -> Void)?
-    
+
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var isHovering = false
-    
+
     var body: some View {
         Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
+            withAnimation(reducesMotion ? nil : .snappy(duration: 0.18)) {
                 isExpanded.toggle()
             }
         } label: {
@@ -19,6 +21,12 @@ struct CollapsibleSidebarHeader: View {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .textCase(.none)
+
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
 
                 Spacer(minLength: 16)
 
@@ -58,6 +66,8 @@ struct CollapsibleSidebarHeader: View {
         }
         .foregroundStyle(.secondary)
         .padding(.trailing, 18)
+        .animation(reducesMotion ? nil : .easeInOut(duration: 0.14), value: isHovering)
+        .animation(reducesMotion ? nil : .snappy(duration: 0.2), value: isLoading)
         .onHover { isHovering = $0 }
     }
 }

@@ -87,7 +87,7 @@ struct HomeExploreAlbumsSection: View {
             ForEach(HomeAlbumFilter.allCases) { option in
                 let isSelected = filter == option
                 Button {
-                    withAnimation(reducesMotion ? nil : .easeInOut(duration: 0.16)) {
+                    withAnimation(reducesMotion ? nil : .snappy(duration: 0.2)) {
                         filter = option
                     }
                 } label: {
@@ -228,8 +228,7 @@ struct HomeQuickPlaylistsSection: View {
                         quickTile(
                             title: settings.text(.mostPlayed),
                             subtitle: settings.text(.topTracksCount, mostPlayedSongs.count),
-                            systemImage: "flame.fill",
-                            tint: .orange
+                            systemImage: "flame.fill"
                         ) {
                             audioPlayer.play(songs: mostPlayedSongs)
                         }
@@ -251,8 +250,7 @@ struct HomeQuickPlaylistsSection: View {
                         quickTile(
                             title: playlist.name,
                             subtitle: settings.songCount(playlist.songs.count),
-                            systemImage: "music.note.list",
-                            tint: .accentColor
+                            systemImage: "music.note.list"
                         ) {
                             onNavigate(.playlist(playlist.id))
                         }
@@ -281,16 +279,15 @@ struct HomeQuickPlaylistsSection: View {
         title: String,
         subtitle: String,
         systemImage: String,
-        tint: Color,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: systemImage)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(tint)
+                    .foregroundStyle(.primary)
                     .frame(width: 38, height: 38)
-                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -417,7 +414,7 @@ private struct HomeHorizontalShelf<Content: View>: View {
                 }
                 .shadow(color: .black.opacity(0.24), radius: 10, x: 0, y: 4)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MintPlainIconButtonStyle(shape: AnyShape(Capsule()), hoverSize: CGSize(width: 28, height: 52)))
     }
 }
 
@@ -459,13 +456,13 @@ private struct HomeAlbumCard: View {
                 if isHovered {
                     Button(action: onPlay) {
                         Image(systemName: "play.fill")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(MintTheme.textOnAccent)
-                            .frame(width: 34, height: 34)
-                            .background(Color.accentColor, in: Circle())
-                            .shadow(color: .black.opacity(0.28), radius: 8, x: 0, y: 4)
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 22, height: 22)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.circle)
+                    .controlSize(.large)
+                    .shadow(color: .black.opacity(0.24), radius: 8, x: 0, y: 4)
                     .padding(10)
                     .accessibilityLabel("\(settings.text(.play)) \(settings.albumName(album.title))")
                     .transition(reducesMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.9)))

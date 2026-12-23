@@ -44,7 +44,8 @@ struct PlayerBarView: View {
             PlayerIconButton(
                 systemName: "shuffle",
                 isActive: audioPlayer.isShuffleEnabled,
-                usesSecondaryInactiveColor: true
+                usesSecondaryInactiveColor: true,
+                bounceEffectValue: audioPlayer.isShuffleEnabled
             ) {
                 audioPlayer.toggleShuffle()
             }
@@ -75,7 +76,8 @@ struct PlayerBarView: View {
             PlayerIconButton(
                 systemName: "repeat",
                 isActive: audioPlayer.isRepeatEnabled,
-                usesSecondaryInactiveColor: true
+                usesSecondaryInactiveColor: true,
+                bounceEffectValue: audioPlayer.isRepeatEnabled
             ) {
                 audioPlayer.toggleRepeat()
             }
@@ -151,7 +153,8 @@ struct PlayerBarView: View {
         HStack(spacing: 14) {
             PlayerIconButton(
                 systemName: currentSongIsFavorite ? "heart.fill" : "heart",
-                isDisabled: audioPlayer.currentSong == nil
+                isDisabled: audioPlayer.currentSong == nil,
+                bounceEffectValue: currentSongIsFavorite
             ) {
                 toggleCurrentSongFavorite()
             }
@@ -164,7 +167,7 @@ struct PlayerBarView: View {
                     .symbolRenderingMode(.monochrome)
                     .frame(width: 24, height: 24)
             }
-            .buttonStyle(MintPlainIconButtonStyle())
+            .buttonStyle(MintPlainIconButtonStyle(isActive: isQueuePresented))
             .help(settings.text(.playbackQueue))
             .accessibilityLabel(settings.text(.playbackQueue))
             .popover(isPresented: $isQueuePresented, arrowEdge: .bottom) {
@@ -176,8 +179,10 @@ struct PlayerBarView: View {
                     .font(.system(size: 18, weight: .semibold))
                     .symbolRenderingMode(.monochrome)
                     .frame(width: 24, height: 24)
+                    .contentTransition(.symbolEffect(.replace))
+                    .animation(.snappy(duration: 0.18), value: volumeIcon)
             }
-            .buttonStyle(MintPlainIconButtonStyle())
+            .buttonStyle(MintPlainIconButtonStyle(isActive: isVolumePresented))
             .help(settings.text(.volume))
             .accessibilityLabel(settings.text(.volume))
             .popover(isPresented: $isVolumePresented, arrowEdge: .bottom) {
@@ -195,6 +200,8 @@ struct PlayerBarView: View {
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(.secondary)
                 .frame(width: 28, height: 24)
+                .contentTransition(.symbolEffect(.replace))
+                .animation(.snappy(duration: 0.18), value: volumeIcon)
 
             Slider(
                 value: Binding(
@@ -205,8 +212,7 @@ struct PlayerBarView: View {
             )
             .controlSize(.small)
             .accessibilityLabel(settings.text(.volume))
-            .tint(.gray)
-            .accentColor(.gray)
+            .tint(Color.primary)
             .frame(maxWidth: .infinity)
         }
     }
@@ -333,6 +339,7 @@ private struct PlayerIconButton: View {
     var isDisabled = false
     var usesSecondaryInactiveColor = false
     var symbolEffectValue = 0
+    var bounceEffectValue = false
     let action: () -> Void
 
     var body: some View {
@@ -344,6 +351,7 @@ private struct PlayerIconButton: View {
                 .contentTransition(.symbolEffect(.replace))
                 .animation(.snappy(duration: 0.18), value: systemName)
                 .symbolEffect(.wiggle, value: symbolEffectValue)
+                .symbolEffect(.bounce, value: bounceEffectValue)
         }
         .buttonStyle(
             PlayerBarIconButtonStyle(
@@ -375,22 +383,30 @@ private struct PlayerBarIconButtonStyle: ButtonStyle {
         let isActive: Bool
         let inactiveColor: Color
         let hoverSize: CGFloat
+        @Environment(\.accessibilityReduceMotion) private var reducesMotion
         @State private var isHovered = false
 
         var body: some View {
             configuration.label
-                .foregroundStyle(isActive ? Color.accentColor : inactiveColor)
+                .foregroundStyle(isActive ? Color.primary : inactiveColor)
                 .background {
                     if configuration.isPressed {
-                        Circle().fill(MintTheme.pressedFill)
+                        Circle().fill(isActive ? MintTheme.activePressedFill : MintTheme.pressedFill)
                             .frame(width: hoverSize, height: hoverSize)
                     } else if isHovered {
-                        Circle().fill(MintTheme.hoverFill)
+                        Circle().fill(isActive ? MintTheme.activeHoverFill : MintTheme.hoverFill)
+                            .frame(width: hoverSize, height: hoverSize)
+                    } else if isActive {
+                        Circle().fill(MintTheme.activeFill)
                             .frame(width: hoverSize, height: hoverSize)
                     }
                 }
+                .scaleEffect(configuration.isPressed && !reducesMotion ? 0.92 : 1)
                 .opacity(configuration.isPressed ? 0.78 : 1)
                 .contentShape(Circle())
+                .animation(reducesMotion ? nil : .snappy(duration: 0.16), value: isHovered)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.12), value: configuration.isPressed)
+                .animation(reducesMotion ? nil : .snappy(duration: 0.18), value: isActive)
                 .onHover { isHovered = $0 }
         }
     }
