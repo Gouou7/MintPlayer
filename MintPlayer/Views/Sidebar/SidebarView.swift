@@ -30,71 +30,77 @@ struct SidebarView: View {
                     .onMove(perform: moveLibraryItems)
                 }
 
-                Section(isExpanded: $isPlaylistsExpanded) {
-                    if !musicLibrary.favoriteSongs.isEmpty {
-                        SidebarRow(
-                            title: settings.text(.favorites),
-                            systemImage: "heart.fill"
-                        )
-                        .tag(LibrarySelection.favorites)
-                        .moveDisabled(true)
-                    }
-
-                    if musicLibrary.playlists.isEmpty && musicLibrary.favoriteSongs.isEmpty {
-                        emptyRow(settings.text(.noPlaylists))
-                    } else {
-                        ForEach(musicLibrary.playlists, id: \.id) { playlist in
+                Section {
+                    if isPlaylistsExpanded {
+                        if !musicLibrary.favoriteSongs.isEmpty {
                             SidebarRow(
-                                title: playlist.name,
-                                systemImage: "music.note.list"
+                                title: settings.text(.favorites),
+                                systemImage: "heart.fill"
                             )
-                            .tag(LibrarySelection.playlist(playlist.id))
-                            .contextMenu {
-                                Button(settings.text(.editPlaylist), systemImage: "pencil") {
-                                    editPlaylist(playlist)
-                                }
-                                Button(settings.text(.deletePlaylist), systemImage: "trash", role: .destructive) {
-                                    playlistPendingDeletion = playlist
-                                }
-                            }
-                            .dropDestination(for: DroppedSongTransfer.self) { items, _ in
-                                let songs = resolveDroppedSongs(from: items)
-                                guard !songs.isEmpty else { return false }
-                                return musicLibrary.addSongsToPlaylist(songs, playlistId: playlist.id) != nil
-                            }
+                            .tag(LibrarySelection.favorites)
+                            .moveDisabled(true)
                         }
-                        .onMove { source, destination in
-                            musicLibrary.movePlaylists(from: source, to: destination)
+
+                        if musicLibrary.playlists.isEmpty && musicLibrary.favoriteSongs.isEmpty {
+                            emptyRow(settings.text(.noPlaylists))
+                        } else {
+                            ForEach(musicLibrary.playlists, id: \.id) { playlist in
+                                SidebarRow(
+                                    title: playlist.name,
+                                    systemImage: "music.note.list"
+                                )
+                                .tag(LibrarySelection.playlist(playlist.id))
+                                .contextMenu {
+                                    Button(settings.text(.editPlaylist), systemImage: "pencil") {
+                                        editPlaylist(playlist)
+                                    }
+                                    Button(settings.text(.deletePlaylist), systemImage: "trash", role: .destructive) {
+                                        playlistPendingDeletion = playlist
+                                    }
+                                }
+                                .dropDestination(for: DroppedSongTransfer.self) { items, _ in
+                                    let songs = resolveDroppedSongs(from: items)
+                                    guard !songs.isEmpty else { return false }
+                                    return musicLibrary.addSongsToPlaylist(songs, playlistId: playlist.id) != nil
+                                }
+                            }
+                            .onMove { source, destination in
+                                musicLibrary.movePlaylists(from: source, to: destination)
+                            }
                         }
                     }
                 } header: {
-                    sectionHeader(
+                    CollapsibleSidebarHeader(
                         title: settings.text(.playlists),
+                        isExpanded: $isPlaylistsExpanded,
                         addHelp: settings.text(.newPlaylist),
                         addAction: createPlaylist
                     )
                 }
 
-                Section(isExpanded: $isFoldersExpanded) {
-                    if musicLibrary.librarySources.isEmpty {
-                        emptyRow(settings.text(.noFolders))
-                    } else {
-                        ForEach(musicLibrary.librarySources, id: \.id) { source in
-                            SidebarRow(
-                                title: source.name,
-                                systemImage: "folder.fill"
-                            )
-                            .tag(LibrarySelection.folder(source.id))
-                            .contextMenu {
-                                Button(settings.text(.deleteFolder), systemImage: "trash", role: .destructive) {
-                                    folderPendingDeletion = source
+                Section {
+                    if isFoldersExpanded {
+                        if musicLibrary.librarySources.isEmpty {
+                            emptyRow(settings.text(.noFolders))
+                        } else {
+                            ForEach(musicLibrary.librarySources, id: \.id) { source in
+                                SidebarRow(
+                                    title: source.name,
+                                    systemImage: "folder.fill"
+                                )
+                                .tag(LibrarySelection.folder(source.id))
+                                .contextMenu {
+                                    Button(settings.text(.deleteFolder), systemImage: "trash", role: .destructive) {
+                                        folderPendingDeletion = source
+                                    }
                                 }
                             }
                         }
                     }
                 } header: {
-                    sectionHeader(
+                    CollapsibleSidebarHeader(
                         title: settings.text(.foldersSection),
+                        isExpanded: $isFoldersExpanded,
                         isLoading: musicLibrary.isScanning,
                         addHelp: settings.text(.addMusicFolder),
                         addAction: { isFolderImporterPresented = true }
@@ -153,29 +159,6 @@ struct SidebarView: View {
             }
         } message: { source in
             Text(settings.text(.deleteFolderMessage, source.name))
-        }
-    }
-
-    private func sectionHeader(
-        title: String,
-        isLoading: Bool = false,
-        addHelp: String,
-        addAction: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 6) {
-            Text(title)
-            if isLoading {
-                ProgressView()
-                    .controlSize(.mini)
-            }
-            Spacer(minLength: 8)
-            Button(action: addAction) {
-                Label(addHelp, systemImage: "plus")
-                    .labelStyle(.iconOnly)
-            }
-            .buttonStyle(.borderless)
-            .help(addHelp)
-            .accessibilityLabel(addHelp)
         }
     }
 
@@ -319,5 +302,85 @@ struct SidebarView: View {
         if selection == .folder(source.id) {
             selection = .songs
         }
+    }
+}
+
+private struct CollapsibleSidebarHeader: View {
+    let title: String
+    @Binding var isExpanded: Bool
+    var isLoading = false
+    let addHelp: String
+    let addAction: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @State private var isHovering = false
+
+    private let addButtonWidth: CGFloat = 24
+    private let chevronSlotWidth: CGFloat = 14
+    private let controlHeight: CGFloat = 22
+    private let controlSpacing: CGFloat = 4
+
+    var body: some View {
+        Button {
+            withAnimation(reducesMotion ? nil : .snappy(duration: 0.18)) {
+                isExpanded.toggle()
+            }
+        } label: {
+            HStack(spacing: controlSpacing) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .textCase(.none)
+                    .lineLimit(1)
+
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .padding(.leading, 2)
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
+
+                Spacer(minLength: 8)
+
+                // Reserve fixed trailing slots so controls never shift horizontally on hover or expand.
+                Color.clear
+                    .frame(width: addButtonWidth, height: controlHeight)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .bold))
+                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    .frame(width: chevronSlotWidth, height: controlHeight)
+                    .opacity(isExpanded ? (isHovering ? 1 : 0) : 1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .trailing) {
+            HStack(spacing: controlSpacing) {
+                Button(action: addAction) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .bold))
+                        .frame(width: addButtonWidth, height: controlHeight)
+                }
+                .buttonStyle(
+                    MintPlainIconButtonStyle(
+                        inactiveForeground: .secondary,
+                        hoverSize: CGSize(width: addButtonWidth, height: controlHeight)
+                    )
+                )
+                .help(addHelp)
+                .accessibilityLabel(addHelp)
+                .opacity(isHovering ? 1 : 0)
+
+                Color.clear
+                    .frame(width: chevronSlotWidth, height: controlHeight)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundStyle(.secondary)
+        .padding(.trailing, 10)
+        .animation(reducesMotion ? nil : .easeInOut(duration: 0.14), value: isHovering)
+        .animation(reducesMotion ? nil : .snappy(duration: 0.2), value: isLoading)
+        .onHover { isHovering = $0 }
     }
 }

@@ -32,6 +32,8 @@ struct HomeExploreAlbumsSection: View {
     let totalAlbumCount: Int
     let contentWidth: CGFloat
     let sideInset: CGFloat
+    let albumArtworkNamespace: Namespace.ID
+    var activeTransitionAlbumID: AlbumSummary.ID? = nil
     let onSelectAlbum: (AlbumSummary) -> Void
     let onBrowseAllAlbums: () -> Void
 
@@ -62,6 +64,8 @@ struct HomeExploreAlbumsSection: View {
                     ForEach(albums) { album in
                         HomeAlbumCard(
                             album: album,
+                            albumArtworkNamespace: albumArtworkNamespace,
+                            enablesArtworkTransition: activeTransitionAlbumID != album.id,
                             onSelect: { onSelectAlbum(album) },
                             onPlay: {
                                 let songs = musicLibrary.songs(forAlbum: album)
@@ -120,6 +124,8 @@ struct HomeTopArtistsSection: View {
     let items: [HomeTopArtistItem]
     let contentWidth: CGFloat
     let sideInset: CGFloat
+    let artistArtworkNamespace: Namespace.ID
+    var activeTransitionArtistID: ArtistSummary.ID? = nil
     let onSelectArtist: (ArtistSummary) -> Void
     let onBrowseAllArtists: () -> Void
 
@@ -155,6 +161,11 @@ struct HomeTopArtistsSection: View {
                                 )
                                 .frame(width: 104, height: 104)
                                 .clipShape(Circle())
+                                .matchedGeometryEffectIfPresent(
+                                    id: activeTransitionArtistID != item.artist.id ? item.artist.id : nil,
+                                    in: artistArtworkNamespace,
+                                    properties: .frame
+                                )
                                 .shadow(color: .black.opacity(0.20), radius: 10, x: 0, y: 6)
                                 .accessibilityHidden(true)
 
@@ -275,11 +286,11 @@ struct HomeQuickPlaylistsSection: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Image(systemName: systemImage)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 36, height: 36)
                     .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .accessibilityHidden(true)
 
@@ -295,8 +306,9 @@ struct HomeQuickPlaylistsSection: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(12)
-            .frame(width: 236, height: 62, alignment: .leading)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 10)
+            .frame(width: 176, height: 60, alignment: .leading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -417,6 +429,8 @@ private struct HomeAlbumCard: View {
     @State private var isHovered = false
 
     let album: AlbumSummary
+    let albumArtworkNamespace: Namespace.ID
+    let enablesArtworkTransition: Bool
     let onSelect: () -> Void
     let onPlay: () -> Void
     let onShuffle: () -> Void
@@ -433,6 +447,11 @@ private struct HomeAlbumCard: View {
                         path: album.coverPath,
                         cornerRadius: 12,
                         targetSize: CGSize(width: 164, height: 164)
+                    )
+                    .matchedGeometryEffectIfPresent(
+                        id: enablesArtworkTransition ? album.id : nil,
+                        in: albumArtworkNamespace,
+                        properties: .frame
                     )
                     .frame(width: 164, height: 164)
                     .shadow(color: .black.opacity(0.20), radius: 12, x: 0, y: 6)

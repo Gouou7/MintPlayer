@@ -64,17 +64,17 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 
 ### 资料库、搜索与窗口
 
-- 保留原生 `NavigationSplitView` 侧栏和 Liquid Glass 行为（使用系统原生选中高亮、`Section(isExpanded:)`、`.contextMenu` 和 `.dropDestination`，侧栏折叠状态通过 `@SceneStorage` 按窗口保存）。居中的悬浮播放器栏必须拦截点击，不能让点击穿透到资料库。
+- 保留原生 `NavigationSplitView` 侧栏和 Liquid Glass 行为（使用系统原生选中高亮、`.contextMenu` 和 `.dropDestination`，侧栏折叠状态通过 `@SceneStorage` 按窗口保存；分组头使用固定槽位的 `CollapsibleSidebarHeader`，避免 `Section(isExpanded:)` 悬停插入箭头引起 `+` 按钮跳动与贴边）。居中的悬浮播放器栏必须拦截点击，不能让点击穿透到资料库。
 - 歌曲列表使用 `NativeSongTableView`；保留单选、多选、排序、双击播放、右键菜单、行尾操作、列自定义和拖拽功能。
-- 专辑、艺人和首页详情使用原生 `NavigationStack` 下钻；专辑和艺人使用响应式网格；在最小窗口宽度下，每行至少显示四个主要项目。
+- 专辑、艺人和首页详情使用 `ZStack` 下钻并保留列表滚动位置，搭配封面/头像 `matchedGeometryEffect` 位移与页面过渡动画；各页面在 `.toolbar` 中直接声明返回按钮（支持 `⌘[`）。专辑和艺人使用响应式网格；在最小窗口宽度下，每行至少显示四个主要项目。
 - 各页面直接声明各自的 `.toolbar` 和原生 `.searchable(placement: .toolbar)`（通过 `.librarySearchable` + `.searchFocused` + `.task(id:)` 200ms 防抖），在详情页和内嵌歌词期间隐藏搜索框。列表和详情搜索使用不同的绑定。
 - 通过场景级 `defaultWindowPlacement` 恢复歌词和设置窗口的位置及大小。`WindowFrameObserver` 仅用于保存后续变化（歌词窗口同时设置 `.fullScreenPrimary`）；窗口出现后再恢复会导致可见的跳动。
 
 ### 歌词展示
 
-- 两种模式共用 `LyricsOverlayView`，并始终保持深色歌词界面。歌词滚动使用原生 `ScrollView` + `.scrollTargetLayout()` + `ScrollPosition` 与自定义时间曲线动画。歌词选项使用原生 SwiftUI `Menu` 和 `.fileImporter`。
+- 两种模式共用 `LyricsOverlayView`，并始终保持深色歌词界面。歌词滚动使用原生 `ScrollView` + `LazyVStack` + `.scrollTargetLayout()` + `ScrollPosition` 与自定义时间曲线动画（仅在开启模糊时附加 `.blur`）；歌词背景通过 `LyricsBackdropPrewarmer` 预热并在渲染时同步直读缓存。歌词选项使用原生 SwiftUI `Menu` 和 `.fileImporter`。
 - 封面和背景图片之间直接交叉淡入淡出（使用 `withAnimation(_:completion:)` 清理过渡图）。缺少封面时过渡到灰色占位图和灰色背景；不要显示空白帧或上一首歌曲的图片。
-- 内嵌歌词期间，资料库仍保持挂载，但禁用交互并从辅助功能树中隐藏，以保留侧栏、滚动、选择和导航状态。内嵌歌词表面使用纯 SwiftUI `.compositingGroup()` 整面位移动画（减少动态效果时改用透明度）。
+- 内嵌歌词期间，资料库仍保持挂载，但禁用交互并从辅助功能树中隐藏，以保留侧栏、滚动、选择和导航状态。内嵌歌词表面使用精简的 `EmbeddedLyricsSlideHost`（Core Animation GPU 位移/透明度过渡，动画期间临时开启 `shouldRasterize`，减少动态效果时改用透明度），不接管工具栏或窗口 chrome。
 - 在 `MainView` 中由所属的 `SidebarView` 有条件地移除侧栏切换按钮，使用 `.toolbar(removing: isLyricsMounted ? .sidebarToggle : nil)`。永久移除会破坏正常侧栏行为。页面工具栏项目必须遵守 `isPlayerOverlayPresented`。
 - 内嵌歌词使用原生工具栏修饰符（`.toolbar(removing:)`、`.toolbarBackgroundVisibility`、`.toolbarVisibility`）控制标题与工具栏显隐，仅保留精简的 `WindowFullScreenObserver` 监听 AppKit 全屏通知；全屏关闭操作使用系统 `.buttonStyle(.glass)` 圆形按钮。
 - 窗口模式的关闭操作放在工具栏尾部，在 `.automatic` 项目前添加 `ToolbarSpacer(.flexible)`。macOS 不支持 `.topBarTrailing`，语义位置也不能保证尾部对齐。

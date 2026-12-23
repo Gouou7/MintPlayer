@@ -7,22 +7,19 @@ struct HomeView: View {
         case playlist(UUID)
     }
 
-    private enum HomeRoute: Hashable {
-        case songList(SongListDetail)
-        case artist(ArtistSummary)
-        case album(AlbumSummary)
-    }
-
     @Environment(AudioPlayer.self) private var audioPlayer
     @Environment(MusicLibrary.self) private var musicLibrary
     @Environment(SettingsManager.self) private var settings
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @Environment(\.isPlayerOverlayPresented) private var isPlayerOverlayPresented
 
     let onNavigate: (LibrarySelection) -> Void
     let onShowLyrics: () -> Void
 
-    @State private var path: [HomeRoute] = []
     @State private var searchText = ""
+    @State private var activeSongListDetail: SongListDetail?
+    @State private var selectedArtist: ArtistSummary?
+    @State private var selectedAlbum: AlbumSummary?
     @State private var recentSongs: [Song] = []
     @State private var displayedSongs: [Song] = []
     @State private var selectedSongIDs = Set<Song.ID>()
@@ -35,12 +32,32 @@ struct HomeView: View {
     @State private var viewportWidth: CGFloat = 1040
     @State private var isFolderImporterPresented = false
 
+    @Namespace private var homeAlbumArtworkNamespace
+    @Namespace private var homeArtistArtworkNamespace
+    @Namespace private var homeArtistAlbumArtworkNamespace
+
     private let recentSongLimit = 5
     private let recentSongsDetailLimit = 200
     private let mostPlayedLimit = 25
     private let topArtistLimit = 16
     private let exploreAlbumLimit = 16
     private let pageHorizontalPadding: CGFloat = 32
+
+    private var detailTransitionAnimation: Animation {
+        reducesMotion ? .easeInOut(duration: 0.16) : .smooth(duration: 0.32)
+    }
+
+    private var drillDownAnimation: Animation {
+        reducesMotion ? .easeInOut(duration: 0.16) : .spring(duration: 0.32, bounce: 0)
+    }
+
+    private var songListDetailTransition: AnyTransition {
+        reducesMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity)
+    }
+
+    private var isShowingDetail: Bool {
+        selectedAlbum != nil || selectedArtist != nil || activeSongListDetail != nil
+    }
 
     private var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -51,7 +68,7 @@ struct HomeView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        ZStack(alignment: .topLeading) {
             Group {
                 if isSearching {
                     searchResults
@@ -60,32 +77,77 @@ struct HomeView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .librarySearchable(isEnabled: path.isEmpty, text: $searchText, prompt: settings.text(.searchSongs))
-            .toolbar {
-                if path.isEmpty && isSearching && !isPlayerOverlayPresented {
-                    ToolbarItem(placement: .primaryAction) {
-                        SongSortButton(sortOrder: $sortOrder)
-                    }
-                }
+            .opacity(isShowingDetail ? 0 : 1)
+            .offset(x: activeSongListDetail != nil && selectedArtist == nil && selectedAlbum == nil && !reducesMotion ? -36 : 0)
+            .allowsHitTesting(!isShowingDetail)
+            .accessibilityHidden(isShowingDetail)
+            .zIndex(0)
+
+            if let detail = activeSongListDetail {
+                HomeSongListDetailView(
+                    detail: detail,
+                    recentSongs: Array(recentSongs.prefix(recentSongsDetailLimit)),
+                    mostPlayedSongs: mostPlayedSongs,
+                    showsToolbarControls: selectedArtist == nil && selectedAlbum == nil && !isPlayerOverlayPresented
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .opacity(selectedArtist == nil && selectedAlbum == nil ? 1 : 0)
+                .allowsHitTesting(selectedArtist == nil && selectedAlbum == nil)
+                .accessibilityHidden(selectedArtist != nil || selectedAlbum != nil)
+                .transition(songListDetailTransition)
+                .zIndex(1)
             }
-            .navigationDestination(for: HomeRoute.self) { route in
-                switch route {
-                case .songList(let detail):
-                    HomeSongListDetailView(
-                        detail: detail,
-                        recentSongs: Array(recentSongs.prefix(recentSongsDetailLimit)),
-                        mostPlayedSongs: mostPlayedSongs
-                    )
-                case .artist(let artist):
-                    ArtistDetailView(artist: artist) { album in
-                        path.append(.album(album))
+
+            if let selectedArtist {
+                ArtistDetailView(
+                    artist: selectedArtist,
+                    artistArtworkTransitionNamespace: homeArtistArtworkNamespace,
+                    artistArtworkTransitionID: selectedArtist.id,
+                    albumArtworkTransitionNamespace: homeArtistAlbumArtworkNamespace,
+                    activeTransitionAlbumID: selectedAlbum?.id
+                ) { album in
+                    withAnimation(detailTransitionAnimation) {
+                        selectedAlbum = album
                     }
-                case .album(let album):
-                    AlbumDetailView(album: album)
                 }
+                .opacity(selectedAlbum == nil ? 1 : 0)
+                .allowsHitTesting(selectedAlbum == nil)
+                .accessibilityHidden(selectedAlbum != nil)
+                .transition(.opacity)
+                .zIndex(2)
+            }
+
+            if let selectedAlbum {
+                AlbumDetailView(
+                    album: selectedAlbum,
+                    artworkTransitionNamespace: selectedArtist == nil ? homeAlbumArtworkNamespace : homeArtistAlbumArtworkNamespace,
+                    artworkTransitionID: selectedAlbum.id
+                )
+                .transition(.opacity)
+                .zIndex(3)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .librarySearchable(isEnabled: !isShowingDetail, text: $searchText, prompt: settings.text(.searchSongs))
+        .navigationTitle(currentNavigationTitle)
+        .toolbar {
+            if isShowingDetail && !isPlayerOverlayPresented {
+                ToolbarItem(placement: .navigation) {
+                    Button(action: navigateBack) {
+                        Label(settings.text(.back), systemImage: "chevron.left")
+                    }
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help(settings.text(.back))
+                }
+            }
+            if !isShowingDetail && isSearching && !isPlayerOverlayPresented {
+                ToolbarItem(placement: .primaryAction) {
+                    SongSortButton(sortOrder: $sortOrder)
+                }
+            }
+        }
         .fileImporter(
             isPresented: $isFolderImporterPresented,
             allowedContentTypes: [.folder],
@@ -102,32 +164,59 @@ struct HomeView: View {
         .onChange(of: searchText) { _, _ in rebuildDisplayedSongs() }
         .onChange(of: sortOrder) { _, _ in rebuildDisplayedSongs() }
         .onChange(of: musicLibrary.playlists) { _, playlists in
-            let validIDs = Set(playlists.map(\.id))
-            path.removeAll {
-                if case .songList(.playlist(let id)) = $0 { return !validIDs.contains(id) }
-                return false
+            if case .playlist(let id) = activeSongListDetail,
+               !playlists.contains(where: { $0.id == id }) {
+                activeSongListDetail = nil
             }
         }
         .onChange(of: musicLibrary.albumSummaries) { _, albums in
             refreshDiscoverySections()
-            let validIDs = Set(albums.map(\.id))
-            path.removeAll {
-                if case .album(let album) = $0 { return !validIDs.contains(album.id) }
-                return false
+            if let selectedAlbum, !albums.contains(where: { $0.id == selectedAlbum.id }) {
+                self.selectedAlbum = nil
             }
         }
         .onChange(of: musicLibrary.artistSummaries) { _, artists in
             refreshDiscoverySections()
-            let validIDs = Set(artists.map(\.id))
-            if let firstInvalidIndex = path.firstIndex(where: {
-                if case .artist(let artist) = $0 { return !validIDs.contains(artist.id) }
-                return false
-            }) {
-                path.removeSubrange(firstInvalidIndex...)
+            if let selectedArtist, !artists.contains(where: { $0.id == selectedArtist.id }) {
+                self.selectedArtist = nil
+                selectedAlbum = nil
             }
         }
         .onChange(of: albumFilter) { _, _ in
             refreshExploreAlbums()
+        }
+    }
+
+    private var currentNavigationTitle: String {
+        if let selectedAlbum {
+            return settings.albumName(selectedAlbum.title)
+        }
+        if let selectedArtist {
+            return settings.artistName(selectedArtist.name)
+        }
+        if let detail = activeSongListDetail {
+            switch detail {
+            case .recentSongs: return settings.text(.recentlyPlayed)
+            case .mostPlayed: return settings.text(.mostPlayed)
+            case .playlist(let id): return musicLibrary.playlists.first { $0.id == id }?.name ?? settings.text(.playlists)
+            }
+        }
+        return settings.text(.home)
+    }
+
+    private func navigateBack() {
+        if selectedAlbum != nil {
+            withAnimation(detailTransitionAnimation) {
+                selectedAlbum = nil
+            }
+        } else if selectedArtist != nil {
+            withAnimation(detailTransitionAnimation) {
+                selectedArtist = nil
+            }
+        } else if activeSongListDetail != nil {
+            withAnimation(drillDownAnimation) {
+                activeSongListDetail = nil
+            }
         }
     }
 
@@ -167,7 +256,9 @@ struct HomeView: View {
                         totalAlbumCount: musicLibrary.albumSummaries.count,
                         contentWidth: contentWidth,
                         sideInset: sideInset,
-                        onSelectAlbum: { path.append(.album($0)) },
+                        albumArtworkNamespace: homeAlbumArtworkNamespace,
+                        activeTransitionAlbumID: selectedArtist == nil ? selectedAlbum?.id : nil,
+                        onSelectAlbum: openAlbumDetail,
                         onBrowseAllAlbums: { onNavigate(.albums) }
                     )
 
@@ -175,7 +266,9 @@ struct HomeView: View {
                         items: topArtists,
                         contentWidth: contentWidth,
                         sideInset: sideInset,
-                        onSelectArtist: { path.append(.artist($0)) },
+                        artistArtworkNamespace: homeArtistArtworkNamespace,
+                        activeTransitionArtistID: selectedArtist?.id,
+                        onSelectArtist: openArtistDetail,
                         onBrowseAllArtists: { onNavigate(.artists) }
                     )
 
@@ -183,8 +276,8 @@ struct HomeView: View {
                         mostPlayedSongs: mostPlayedSongs,
                         contentWidth: contentWidth,
                         sideInset: sideInset,
-                        onSelectMostPlayed: { path.append(.songList(.mostPlayed)) },
-                        onSelectPlaylist: { path.append(.songList(.playlist($0.id))) }
+                        onSelectMostPlayed: { openSongListDetail(.mostPlayed) },
+                        onSelectPlaylist: { openSongListDetail(.playlist($0.id)) }
                     )
                 }
             }
@@ -211,7 +304,7 @@ struct HomeView: View {
 
                 if recentSongs.count > recentSongLimit {
                     Button {
-                        path.append(.songList(.recentSongs))
+                        openSongListDetail(.recentSongs)
                     } label: {
                         HStack(spacing: 4) {
                             Text(settings.text(.showMore))
@@ -267,6 +360,28 @@ struct HomeView: View {
         }
         .padding(.leading, 28)
         .padding(.top, 28)
+    }
+
+    private func openAlbumDetail(_ album: AlbumSummary) {
+        withAnimation(detailTransitionAnimation) {
+            selectedArtist = nil
+            selectedAlbum = album
+        }
+    }
+
+    private func openArtistDetail(_ artist: ArtistSummary) {
+        withAnimation(detailTransitionAnimation) {
+            selectedAlbum = nil
+            selectedArtist = artist
+        }
+    }
+
+    private func openSongListDetail(_ detail: SongListDetail) {
+        withAnimation(drillDownAnimation) {
+            selectedAlbum = nil
+            selectedArtist = nil
+            activeSongListDetail = detail
+        }
     }
 
     private func refreshLibraryContent() {
@@ -371,11 +486,11 @@ struct HomeView: View {
 private struct HomeSongListDetailView: View {
     @Environment(MusicLibrary.self) private var musicLibrary
     @Environment(SettingsManager.self) private var settings
-    @Environment(\.isPlayerOverlayPresented) private var isPlayerOverlayPresented
 
     let detail: HomeView.SongListDetail
     let recentSongs: [Song]
     let mostPlayedSongs: [Song]
+    let showsToolbarControls: Bool
 
     @State private var searchText = ""
     @State private var sortOrder: [KeyPathComparator<Song>] = []
@@ -416,11 +531,15 @@ private struct HomeSongListDetailView: View {
     var body: some View {
         let songs = displayedSongs
         VStack(alignment: .leading, spacing: 18) {
-            if let description = playlist?.description, !description.isEmpty {
-                Text(description)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.title2.bold())
+                if let description = playlist?.description, !description.isEmpty {
+                    Text(description)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
             HStack(spacing: 16) {
                 HomeSearchPlaybackControls(songs: songs)
@@ -443,10 +562,9 @@ private struct HomeSongListDetailView: View {
         }
         .padding(.leading, 28)
         .padding(.top, 28)
-        .navigationTitle(title)
-        .librarySearchable(isEnabled: true, text: $searchText, prompt: settings.text(.searchSongs))
+        .librarySearchable(isEnabled: showsToolbarControls, text: $searchText, prompt: settings.text(.searchSongs))
         .toolbar {
-            if !isPlayerOverlayPresented {
+            if showsToolbarControls {
                 ToolbarItem(placement: .primaryAction) {
                     SongSortButton(sortOrder: $sortOrder)
                 }

@@ -20,9 +20,7 @@ struct MainView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var selection: LibrarySelection = .home
     @State private var embeddedLyricsPhase: EmbeddedLyricsPhase = .closed
-    @State private var isLyricsSurfaceVisible = false
     @State private var isLyricsImmersiveFullScreen = false
-    @State private var windowHeight: CGFloat = 760
     @State private var isFolderImporterPresented = false
 
     private let playerBarWidth: CGFloat = 648
@@ -63,7 +61,15 @@ struct MainView: View {
         .accessibilityHidden(isLyricsMounted)
         .overlay {
             if isLyricsMounted, let song = audioPlayer.currentSong {
-                embeddedLyricsOverlay(for: song)
+                EmbeddedLyricsSlideHost(
+                    isPresented: embeddedLyricsPhase == .presented,
+                    reducesMotion: reducesMotion,
+                    onDismissed: finishDismissingEmbeddedLyrics
+                ) {
+                    embeddedLyricsContent(for: song)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.container, edges: .top)
             }
         }
         .environment(\.isPlayerOverlayPresented, isLyricsMounted)
@@ -97,12 +103,8 @@ struct MainView: View {
             }
         }
         .frame(minWidth: 980, minHeight: 600)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-        } action: { newHeight in
-            if newHeight > 0 {
-                windowHeight = newHeight
-            }
+        .task(id: audioPlayer.currentSong?.coverPath) {
+            LyricsBackdropPrewarmer.prewarm(coverPath: audioPlayer.currentSong?.coverPath, colorScheme: .dark)
         }
         .background {
             WindowFullScreenObserver(isFullScreen: $isLyricsImmersiveFullScreen)
@@ -124,7 +126,6 @@ struct MainView: View {
         }
         .onChange(of: audioPlayer.currentSong?.id) { _, songID in
             if songID == nil, isLyricsMounted {
-                isLyricsSurfaceVisible = false
                 embeddedLyricsPhase = .closed
             }
         }
@@ -136,7 +137,7 @@ struct MainView: View {
         }
     }
 
-    private func embeddedLyricsOverlay(for song: Song) -> some View {
+    private func embeddedLyricsContent(for song: Song) -> some View {
         LyricsOverlayView(song: song, extendsBackgroundIntoSafeArea: false, onClose: dismissEmbeddedLyrics)
             .overlay(alignment: .topTrailing) {
                 if isLyricsImmersiveFullScreen {
@@ -145,14 +146,10 @@ struct MainView: View {
                         .padding(.trailing, 24)
                 }
             }
+            .environment(audioPlayer)
+            .environment(settings)
             .environment(\.colorScheme, .dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .compositingGroup()
-            .offset(y: isLyricsSurfaceVisible || reducesMotion ? 0 : windowHeight)
-            .opacity(reducesMotion ? (isLyricsSurfaceVisible ? 1 : 0) : 1)
-            .allowsHitTesting(embeddedLyricsPhase == .presented)
-            .accessibilityHidden(!isLyricsSurfaceVisible)
-            .ignoresSafeArea(.container, edges: .top)
     }
 
     private var currentTitle: String {
@@ -249,25 +246,219 @@ struct MainView: View {
 
     private func presentEmbeddedLyrics() {
         guard embeddedLyricsPhase == .closed, audioPlayer.currentSong != nil else { return }
-        isLyricsSurfaceVisible = false
         embeddedLyricsPhase = .presented
-        Task { @MainActor in
-            await Task.yield()
-            guard embeddedLyricsPhase == .presented else { return }
-            withAnimation(.easeInOut(duration: reducesMotion ? 0.16 : 0.38)) {
-                isLyricsSurfaceVisible = true
-            }
-        }
     }
 
     private func dismissEmbeddedLyrics() {
         guard embeddedLyricsPhase == .presented else { return }
         embeddedLyricsPhase = .dismissing
-        withAnimation(.easeInOut(duration: reducesMotion ? 0.16 : 0.38)) {
-            isLyricsSurfaceVisible = false
-        } completion: {
-            guard embeddedLyricsPhase == .dismissing else { return }
-            embeddedLyricsPhase = .closed
+    }
+
+    private func finishDismissingEmbeddedLyrics() {
+        guard embeddedLyricsPhase == .dismissing else { return }
+        embeddedLyricsPhase = .closed
+    }
+}
+
+/// Hosts the embedded lyrics page in a dedicated Core Animation layer so slide/fade
+/// transitions rasterize once on the GPU instead of redrawing SwiftUI blur trees per frame.
+private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
+    let isPresented: Bool
+    let reducesMotion: Bool
+    let onDismissed: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    func makeNSView(context: Context) -> Viewport {
+        Viewport(frame: .zero)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Viewport, context: Context) -> CGSize? {
+        guard let width = proposal.width, let height = proposal.height else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    func updateNSView(_ viewport: Viewport, context: Context) {
+        viewport.update(
+            rootView: content(),
+            isPresented: isPresented,
+            reducesMotion: reducesMotion,
+            onDismissed: onDismissed
+        )
+    }
+
+    static func dismantleNSView(_ viewport: Viewport, coordinator: ()) {
+        viewport.teardown()
+    }
+
+    final class Viewport: NSView {
+        private var hostingView: NSHostingView<Content>?
+        private var wantsPresentation = false
+        private var targetIsPresented = false
+        private var isAnimating = false
+        private var hasScheduledInitialPresentation = false
+        private var reducesMotion = false
+        private var transitionID = 0
+        private var onDismissed: (() -> Void)?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            clipsToBounds = true
+            layerContentsRedrawPolicy = .never
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        func update(rootView: Content, isPresented: Bool, reducesMotion: Bool, onDismissed: @escaping () -> Void) {
+            let presentationChanged = wantsPresentation != isPresented
+            let motionChanged = self.reducesMotion != reducesMotion
+            wantsPresentation = isPresented
+            self.reducesMotion = reducesMotion
+            self.onDismissed = isPresented ? nil : onDismissed
+
+            if let hostingView {
+                hostingView.rootView = rootView
+            } else {
+                let host = NSHostingView(rootView: rootView)
+                host.sizingOptions = []
+                host.safeAreaRegions = []
+                host.appearance = NSAppearance(named: .darkAqua)
+                host.wantsLayer = true
+                host.layer?.drawsAsynchronously = false
+                host.frame = CGRect(origin: hostOrigin(isPresented: false), size: bounds.size)
+                host.alphaValue = reducesMotion ? 0 : 1
+                host.autoresizingMask = [.width, .height]
+                host.setAccessibilityHidden(true)
+                addSubview(host)
+                hostingView = host
+            }
+
+            if presentationChanged || motionChanged {
+                needsLayout = true
+            }
+            if !isPresented && !targetIsPresented && !isAnimating {
+                transitionID += 1
+                hasScheduledInitialPresentation = false
+                if let callback = self.onDismissed {
+                    self.onDismissed = nil
+                    DispatchQueue.main.async {
+                        callback()
+                    }
+                }
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            needsLayout = true
+        }
+
+        override func layout() {
+            super.layout()
+            guard let host = hostingView else { return }
+
+            if host.frame.size != bounds.size {
+                host.setFrameSize(bounds.size)
+            }
+
+            if !isAnimating {
+                placeHost(isPresented: targetIsPresented)
+            }
+
+            guard window != nil, !bounds.isEmpty else { return }
+            let needsTransition = wantsPresentation != targetIsPresented
+            guard needsTransition else { return }
+
+            if !isAnimating && !hasScheduledInitialPresentation && wantsPresentation && !targetIsPresented {
+                hasScheduledInitialPresentation = true
+                host.layoutSubtreeIfNeeded()
+                let expectedID = transitionID
+                // Defer to the next main run-loop turn so toolbar chrome updates don't compete with frame 1.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.transitionID == expectedID, self.wantsPresentation, !self.targetIsPresented else { return }
+                    self.animate(toPresented: true)
+                }
+            } else if !wantsPresentation && targetIsPresented {
+                animate(toPresented: false)
+            } else if hasScheduledInitialPresentation && wantsPresentation != targetIsPresented {
+                animate(toPresented: wantsPresentation)
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard wantsPresentation, targetIsPresented, !isAnimating else { return nil }
+            return super.hitTest(point)
+        }
+
+        func teardown() {
+            transitionID += 1
+            isAnimating = false
+            hasScheduledInitialPresentation = false
+            targetIsPresented = false
+            wantsPresentation = false
+            onDismissed = nil
+            hostingView?.layer?.shouldRasterize = false
+            hostingView?.removeFromSuperview()
+            hostingView = nil
+        }
+
+        private func hostOrigin(isPresented: Bool) -> CGPoint {
+            CGPoint(x: bounds.minX, y: isPresented || reducesMotion ? bounds.minY : bounds.minY - bounds.height)
+        }
+
+        private func placeHost(isPresented: Bool) {
+            guard let host = hostingView else { return }
+            let origin = hostOrigin(isPresented: isPresented)
+            if host.frame.origin != origin {
+                host.setFrameOrigin(origin)
+            }
+            let alpha: CGFloat = isPresented || !reducesMotion ? 1 : 0
+            if host.alphaValue != alpha {
+                host.alphaValue = alpha
+            }
+        }
+
+        private func animate(toPresented isPresented: Bool) {
+            guard let host = hostingView else { return }
+            transitionID += 1
+            let id = transitionID
+            targetIsPresented = isPresented
+            isAnimating = true
+            host.setAccessibilityHidden(true)
+
+            if let layer = host.layer {
+                layer.shouldRasterize = true
+                layer.rasterizationScale = window?.backingScaleFactor ?? 2
+            }
+
+            let targetOrigin = hostOrigin(isPresented: isPresented)
+            let targetAlpha: CGFloat = isPresented || !reducesMotion ? 1 : 0
+            let duration: TimeInterval = reducesMotion ? 0.18 : 0.46
+
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = duration
+                context.allowsImplicitAnimation = true
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.28, 0.86, 0.32, 1.0)
+                if host.frame.origin != targetOrigin {
+                    host.animator().setFrameOrigin(targetOrigin)
+                }
+                if host.alphaValue != targetAlpha {
+                    host.animator().alphaValue = targetAlpha
+                }
+            } completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.transitionID == id else { return }
+                    self.isAnimating = false
+                    self.hostingView?.layer?.shouldRasterize = false
+                    self.placeHost(isPresented: isPresented)
+                    self.hostingView?.setAccessibilityHidden(!isPresented || !self.wantsPresentation)
+                    if !isPresented && !self.wantsPresentation, let onDismissed = self.onDismissed {
+                        self.onDismissed = nil
+                        onDismissed()
+                    }
+                }
+            }
         }
     }
 }

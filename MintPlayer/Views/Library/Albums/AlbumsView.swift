@@ -3,9 +3,17 @@ import SwiftUI
 struct AlbumsView: View {
     @Environment(MusicLibrary.self) private var musicLibrary
     @Environment(SettingsManager.self) private var settings
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @Environment(\.isPlayerOverlayPresented) private var isPlayerOverlayPresented
+
     @State private var searchText = ""
-    @State private var path: [AlbumSummary] = []
+    @State private var selectedAlbum: AlbumSummary?
     @State private var isFolderImporterPresented = false
+    @Namespace private var albumArtworkTransitionNamespace
+
+    private var transitionAnimation: Animation {
+        reducesMotion ? .easeInOut(duration: 0.16) : .smooth(duration: 0.32)
+    }
 
     private var filteredAlbums: [AlbumSummary] {
         guard !searchText.isEmpty else {
@@ -20,16 +28,47 @@ struct AlbumsView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        ZStack(alignment: .top) {
             albumGrid
-                .navigationDestination(for: AlbumSummary.self) { album in
-                    AlbumDetailView(album: album)
-                }
+                .opacity(selectedAlbum == nil ? 1 : 0)
+                .allowsHitTesting(selectedAlbum == nil)
+                .accessibilityHidden(selectedAlbum != nil)
+                .zIndex(0)
+
+            if let selectedAlbum {
+                AlbumDetailView(
+                    album: selectedAlbum,
+                    artworkTransitionNamespace: albumArtworkTransitionNamespace,
+                    artworkTransitionID: selectedAlbum.id
+                )
+                .transition(.opacity)
+                .zIndex(1)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .librarySearchable(isEnabled: selectedAlbum == nil, text: $searchText, prompt: settings.text(.searchAlbums))
+        .navigationTitle(selectedAlbum.map { settings.albumName($0.title) } ?? settings.text(.albums))
+        .toolbar {
+            if selectedAlbum != nil && !isPlayerOverlayPresented {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        withAnimation(transitionAnimation) {
+                            selectedAlbum = nil
+                        }
+                    } label: {
+                        Label(settings.text(.back), systemImage: "chevron.left")
+                    }
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help(settings.text(.back))
+                }
+            }
+        }
         .onChange(of: musicLibrary.albumSummaries) { _, albums in
-            let validIDs = Set(albums.map(\.id))
-            path.removeAll { !validIDs.contains($0.id) }
+            guard let selectedAlbum else { return }
+            if !albums.contains(where: { $0.id == selectedAlbum.id }) {
+                self.selectedAlbum = nil
+            }
         }
     }
 
@@ -42,8 +81,16 @@ struct AlbumsView: View {
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 22)], spacing: 28) {
                         ForEach(filteredAlbums, id: \.id) { album in
-                            NavigationLink(value: album) {
-                                AlbumTile(album: album)
+                            Button {
+                                withAnimation(transitionAnimation) {
+                                    selectedAlbum = album
+                                }
+                            } label: {
+                                AlbumTile(
+                                    album: album,
+                                    artworkTransitionNamespace: albumArtworkTransitionNamespace,
+                                    enablesArtworkTransition: selectedAlbum?.id != album.id
+                                )
                             }
                             .buttonStyle(MintContentButtonStyle())
                         }
@@ -54,7 +101,6 @@ struct AlbumsView: View {
             .padding(.top, 32)
             .padding(.bottom, 132)
         }
-        .librarySearchable(isEnabled: path.isEmpty, text: $searchText, prompt: settings.text(.searchAlbums))
         .fileImporter(
             isPresented: $isFolderImporterPresented,
             allowedContentTypes: [.folder],
@@ -89,10 +135,17 @@ struct AlbumsView: View {
 private struct AlbumTile: View {
     @Environment(SettingsManager.self) private var settings
     let album: AlbumSummary
+    let artworkTransitionNamespace: Namespace.ID
+    let enablesArtworkTransition: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ArtworkImage(path: album.coverPath, cornerRadius: 10, targetSize: CGSize(width: 150, height: 150))
+                .matchedGeometryEffectIfPresent(
+                    id: enablesArtworkTransition ? album.id : nil,
+                    in: artworkTransitionNamespace,
+                    properties: .frame
+                )
                 .frame(width: 150, height: 150)
                 .shadow(color: .black.opacity(0.22), radius: 14, x: 0, y: 8)
 
@@ -120,6 +173,8 @@ struct AlbumDetailView: View {
     @Environment(SettingsManager.self) private var settings
 
     let album: AlbumSummary
+    var artworkTransitionNamespace: Namespace.ID?
+    var artworkTransitionID: String?
 
     @State private var albumSongs: [Song] = []
     @State private var visibleSongs: [Song] = []
@@ -150,7 +205,6 @@ struct AlbumDetailView: View {
             .padding(.top, 32)
             .padding(.bottom, 150)
         }
-        .navigationTitle(settings.albumName(album.title))
         .task(id: album.id) {
             refreshSongs()
         }
@@ -176,6 +230,11 @@ struct AlbumDetailView: View {
             path: musicLibrary.albumSummaries.first { $0.id == album.id }?.coverPath,
             cornerRadius: 16,
             targetSize: CGSize(width: 238, height: 238)
+        )
+        .matchedGeometryEffectIfPresent(
+            id: artworkTransitionID,
+            in: artworkTransitionNamespace,
+            properties: .frame
         )
         .frame(width: 238, height: 238)
         .shadow(color: .black.opacity(0.28), radius: 17, x: 0, y: 11)
@@ -250,6 +309,21 @@ struct AlbumDetailView: View {
 
     private func songTableHeight(for count: Int) -> CGFloat {
         min(max(CGFloat(max(count, 1)) * 58 + 36, 180), 620)
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func matchedGeometryEffectIfPresent(
+        id: String?,
+        in namespace: Namespace.ID?,
+        properties: MatchedGeometryProperties = .frame
+    ) -> some View {
+        if let id, let namespace {
+            matchedGeometryEffect(id: id, in: namespace, properties: properties)
+        } else {
+            self
+        }
     }
 }
 

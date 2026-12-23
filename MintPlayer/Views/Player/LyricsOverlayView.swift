@@ -373,11 +373,11 @@ private struct StaticLyricsBackground: View {
                 Rectangle()
                     .fill(Color(nsColor: .windowBackgroundColor))
 
-                if let image {
-                    Image(nsImage: image)
+                if let activeImage = currentDisplayedImage {
+                    Image(nsImage: activeImage)
                         .resizable()
                         .scaledToFill()
-                        .id(displayedCacheKey)
+                        .id(displayedCacheKey ?? cacheKey)
                 }
 
                 if let previousImage {
@@ -402,6 +402,13 @@ private struct StaticLyricsBackground: View {
         }
     }
 
+    private var currentDisplayedImage: NSImage? {
+        if displayedCacheKey == cacheKey, let image {
+            return image
+        }
+        return LyricsBackdropCache.shared.cachedImage(for: coverPath, colorScheme: colorScheme) ?? image
+    }
+
     private var cacheKey: String {
         "\(coverPath ?? "empty")|\(colorScheme == .dark ? "dark" : "light")|\(artworkStore.contentRevision)"
     }
@@ -409,6 +416,11 @@ private struct StaticLyricsBackground: View {
     @MainActor
     private func loadImage(for requestedCacheKey: String) async {
         guard !Task.isCancelled, displayedCacheKey != requestedCacheKey else { return }
+
+        if let cached = LyricsBackdropCache.shared.cachedImage(for: coverPath, colorScheme: colorScheme) {
+            updateDisplayedImage(cached, cacheKey: requestedCacheKey)
+            return
+        }
 
         let loadedImage = await LyricsBackdropCache.shared.image(for: coverPath, colorScheme: colorScheme)
         guard !Task.isCancelled, cacheKey == requestedCacheKey else { return }
@@ -471,18 +483,40 @@ private struct LyricsBackgroundEdgeFade: View {
     }
 }
 
+enum LyricsBackdropPrewarmer {
+    @MainActor
+    static func prewarm(coverPath: String?, colorScheme: ColorScheme = .dark) {
+        LyricsBackdropCache.shared.prewarm(coverPath: coverPath, colorScheme: colorScheme)
+    }
+}
+
 private final class LyricsBackdropCache {
     static let shared = LyricsBackdropCache()
 
     private let cache = NSCache<NSString, NSImage>()
     private var inFlight: [String: Task<NSImage, Never>] = [:]
     private let context = CIContext(options: [.cacheIntermediates: false])
-    private let pointSize = CGSize(width: 900, height: 900)
-    private let scale: CGFloat = 2
+    private let pointSize = CGSize(width: 450, height: 450)
+    private let scale: CGFloat = 1
 
     private init() {
-        cache.countLimit = 2
-        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.countLimit = 4
+        cache.totalCostLimit = 8 * 1024 * 1024
+    }
+
+    @MainActor
+    func cachedImage(for coverPath: String?, colorScheme: ColorScheme) -> NSImage? {
+        let key = cacheKey(path: coverPath, colorScheme: colorScheme)
+        return cache.object(forKey: key as NSString)
+    }
+
+    @MainActor
+    func prewarm(coverPath: String?, colorScheme: ColorScheme) {
+        let key = cacheKey(path: coverPath, colorScheme: colorScheme)
+        guard cache.object(forKey: key as NSString) == nil, inFlight[key] == nil else { return }
+        Task { @MainActor in
+            _ = await image(for: coverPath, colorScheme: colorScheme)
+        }
     }
 
     @MainActor
@@ -522,7 +556,7 @@ private final class LyricsBackdropCache {
         let baseImage = sourceImage(path: path, extent: rect) ?? fallbackImage(extent: rect, colorScheme: colorScheme)
         let blurredImage = baseImage
             .clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 86])
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 22])
             .cropped(to: rect)
             .applyingFilter("CIColorControls", parameters: [
                 kCIInputSaturationKey: 1.22,
@@ -755,7 +789,7 @@ struct SyncedLyricsView: View {
         let transitionAnimation = activeLineTransitionAnimation(duration: highlightTransitionDuration)
 
         ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: lineSpacing) {
+            LazyVStack(alignment: .leading, spacing: lineSpacing) {
                 Color.clear
                     .frame(height: focusSpacerHeight)
 
@@ -851,15 +885,22 @@ private struct LyricLineRow: View {
     let style: SyncedLyricsView.Style
 
     var body: some View {
-        Text(line.text)
+        let text = Text(line.text)
             .font(.system(size: style == .widget ? 12 : 24, weight: .semibold))
             .lineSpacing(style == .widget ? 2 : 8)
             .foregroundStyle(foregroundColor)
             .opacity(opacity)
-            .blur(radius: blurRadius)
-            .frame(minHeight: style == .widget ? 25 : nil, alignment: .leading)
-            .contentShape(Rectangle())
-            .animation(transitionAnimation, value: distanceFromActiveLine)
+
+        Group {
+            if isBlurEnabled {
+                text.blur(radius: blurRadius)
+            } else {
+                text
+            }
+        }
+        .frame(minHeight: style == .widget ? 25 : nil, alignment: .leading)
+        .contentShape(Rectangle())
+        .animation(transitionAnimation, value: distanceFromActiveLine)
     }
 
     private var foregroundColor: Color {

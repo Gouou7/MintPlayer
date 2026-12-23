@@ -1,16 +1,25 @@
 import SwiftUI
 
 struct ArtistsView: View {
-    private enum ArtistRoute: Hashable {
-        case artist(ArtistSummary)
-        case album(AlbumSummary)
-    }
-
     @Environment(MusicLibrary.self) private var musicLibrary
     @Environment(SettingsManager.self) private var settings
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @Environment(\.isPlayerOverlayPresented) private var isPlayerOverlayPresented
+
     @State private var searchText = ""
-    @State private var path: [ArtistRoute] = []
+    @State private var selectedArtist: ArtistSummary?
+    @State private var selectedAlbum: AlbumSummary?
     @State private var isFolderImporterPresented = false
+    @Namespace private var artistArtworkTransitionNamespace
+    @Namespace private var artistAlbumArtworkTransitionNamespace
+
+    private var detailTransitionAnimation: Animation {
+        reducesMotion ? .easeInOut(duration: 0.16) : .smooth(duration: 0.32)
+    }
+
+    private var isShowingDetail: Bool {
+        selectedArtist != nil || selectedAlbum != nil
+    }
 
     private var filteredArtists: [ArtistSummary] {
         guard !searchText.isEmpty else {
@@ -23,27 +32,88 @@ struct ArtistsView: View {
     }
 
     var body: some View {
-        NavigationStack(path: $path) {
+        ZStack(alignment: .top) {
             artistGrid
-                .navigationDestination(for: ArtistRoute.self) { route in
-                    switch route {
-                    case .artist(let artist):
-                        ArtistDetailView(artist: artist) { album in
-                            path.append(.album(album))
-                        }
-                    case .album(let album):
-                        AlbumDetailView(album: album)
+                .opacity(isShowingDetail ? 0 : 1)
+                .allowsHitTesting(!isShowingDetail)
+                .accessibilityHidden(isShowingDetail)
+                .zIndex(0)
+
+            if let selectedArtist {
+                ArtistDetailView(
+                    artist: selectedArtist,
+                    artistArtworkTransitionNamespace: artistArtworkTransitionNamespace,
+                    artistArtworkTransitionID: selectedArtist.id,
+                    albumArtworkTransitionNamespace: artistAlbumArtworkTransitionNamespace,
+                    activeTransitionAlbumID: selectedAlbum?.id
+                ) { album in
+                    withAnimation(detailTransitionAnimation) {
+                        selectedAlbum = album
                     }
                 }
+                .opacity(selectedAlbum == nil ? 1 : 0)
+                .allowsHitTesting(selectedAlbum == nil)
+                .accessibilityHidden(selectedAlbum != nil)
+                .transition(.opacity)
+                .zIndex(1)
+            }
+
+            if let selectedAlbum {
+                AlbumDetailView(
+                    album: selectedAlbum,
+                    artworkTransitionNamespace: artistAlbumArtworkTransitionNamespace,
+                    artworkTransitionID: selectedAlbum.id
+                )
+                .transition(.opacity)
+                .zIndex(2)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .librarySearchable(isEnabled: !isShowingDetail, text: $searchText, prompt: settings.text(.searchArtists))
+        .navigationTitle(currentNavigationTitle)
+        .toolbar {
+            if isShowingDetail && !isPlayerOverlayPresented {
+                ToolbarItem(placement: .navigation) {
+                    Button(action: navigateBack) {
+                        Label(settings.text(.back), systemImage: "chevron.left")
+                    }
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help(settings.text(.back))
+                }
+            }
+        }
         .onChange(of: musicLibrary.artistSummaries) { _, artists in
-            let validIDs = Set(artists.map(\.id))
-            if let firstInvalidIndex = path.firstIndex(where: {
-                if case .artist(let artist) = $0 { return !validIDs.contains(artist.id) }
-                return false
-            }) {
-                path.removeSubrange(firstInvalidIndex...)
+            guard let selectedArtist else { return }
+            if !artists.contains(where: { $0.id == selectedArtist.id }) {
+                self.selectedArtist = nil
+                selectedAlbum = nil
+            }
+        }
+        .onChange(of: musicLibrary.albumSummaries) { _, albums in
+            guard let selectedAlbum else { return }
+            if !albums.contains(where: { $0.id == selectedAlbum.id }) {
+                self.selectedAlbum = nil
+            }
+        }
+    }
+
+    private var currentNavigationTitle: String {
+        if let selectedAlbum {
+            return settings.albumName(selectedAlbum.title)
+        }
+        if let selectedArtist {
+            return settings.artistName(selectedArtist.name)
+        }
+        return settings.text(.artists)
+    }
+
+    private func navigateBack() {
+        withAnimation(detailTransitionAnimation) {
+            if selectedAlbum != nil {
+                selectedAlbum = nil
+            } else if selectedArtist != nil {
+                selectedArtist = nil
             }
         }
     }
@@ -57,8 +127,17 @@ struct ArtistsView: View {
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 22)], spacing: 28) {
                         ForEach(filteredArtists, id: \.id) { artist in
-                            NavigationLink(value: ArtistRoute.artist(artist)) {
-                                ArtistTile(artist: artist)
+                            Button {
+                                withAnimation(detailTransitionAnimation) {
+                                    selectedArtist = artist
+                                    selectedAlbum = nil
+                                }
+                            } label: {
+                                ArtistTile(
+                                    artist: artist,
+                                    artworkTransitionNamespace: artistArtworkTransitionNamespace,
+                                    enablesArtworkTransition: selectedArtist?.id != artist.id
+                                )
                             }
                             .buttonStyle(MintContentButtonStyle(cornerRadius: 14))
                         }
@@ -69,7 +148,6 @@ struct ArtistsView: View {
             .padding(.top, 32)
             .padding(.bottom, 132)
         }
-        .librarySearchable(isEnabled: path.isEmpty, text: $searchText, prompt: settings.text(.searchArtists))
         .fileImporter(
             isPresented: $isFolderImporterPresented,
             allowedContentTypes: [.folder],
@@ -104,12 +182,19 @@ struct ArtistsView: View {
 private struct ArtistTile: View {
     @Environment(SettingsManager.self) private var settings
     let artist: ArtistSummary
+    let artworkTransitionNamespace: Namespace.ID
+    let enablesArtworkTransition: Bool
 
     var body: some View {
         VStack(alignment: .center, spacing: 12) {
             ArtworkImage(path: artist.coverPath, cornerRadius: 66, targetSize: CGSize(width: 132, height: 132))
                 .frame(width: 132, height: 132)
                 .clipShape(Circle())
+                .matchedGeometryEffectIfPresent(
+                    id: enablesArtworkTransition ? artist.id : nil,
+                    in: artworkTransitionNamespace,
+                    properties: .frame
+                )
                 .shadow(color: .black.opacity(0.2), radius: 12, x: 0, y: 7)
 
             VStack(alignment: .center, spacing: 4) {
@@ -137,6 +222,10 @@ struct ArtistDetailView: View {
     @Environment(SettingsManager.self) private var settings
 
     let artist: ArtistSummary
+    var artistArtworkTransitionNamespace: Namespace.ID?
+    var artistArtworkTransitionID: String?
+    var albumArtworkTransitionNamespace: Namespace.ID?
+    var activeTransitionAlbumID: AlbumSummary.ID?
     let onAlbumSelect: (AlbumSummary) -> Void
 
     @State private var selectedSongIDs = Set<Song.ID>()
@@ -175,7 +264,6 @@ struct ArtistDetailView: View {
             .padding(.top, 32)
             .padding(.bottom, 150)
         }
-        .navigationTitle(settings.artistName(artist.name))
         .onChange(of: visibleArtistSongs) {
             pruneSongSelection()
         }
@@ -193,7 +281,11 @@ struct ArtistDetailView: View {
                         Button {
                             onAlbumSelect(album)
                         } label: {
-                            ArtistAlbumTile(album: album)
+                            ArtistAlbumTile(
+                                album: album,
+                                artworkTransitionNamespace: albumArtworkTransitionNamespace,
+                                artworkTransitionID: activeTransitionAlbumID != album.id ? album.id : nil
+                            )
                         }
                         .buttonStyle(MintContentButtonStyle())
                     }
@@ -238,6 +330,11 @@ struct ArtistDetailView: View {
         )
         .frame(width: 164, height: 164)
         .clipShape(Circle())
+        .matchedGeometryEffectIfPresent(
+            id: artistArtworkTransitionID,
+            in: artistArtworkTransitionNamespace,
+            properties: .frame
+        )
         .shadow(color: .black.opacity(0.22), radius: 13, x: 0, y: 7)
     }
 
@@ -281,10 +378,17 @@ struct ArtistDetailView: View {
 private struct ArtistAlbumTile: View {
     @Environment(SettingsManager.self) private var settings
     let album: AlbumSummary
+    let artworkTransitionNamespace: Namespace.ID?
+    let artworkTransitionID: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ArtworkImage(path: album.coverPath, cornerRadius: 10, targetSize: CGSize(width: 140, height: 140))
+                .matchedGeometryEffectIfPresent(
+                    id: artworkTransitionID,
+                    in: artworkTransitionNamespace,
+                    properties: .frame
+                )
                 .frame(width: 140, height: 140)
                 .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
             Text(settings.albumName(album.title))
