@@ -34,6 +34,7 @@ struct NativeSongTableView: NSViewRepresentable {
     let style: Style
     var columnPreferenceScope: ColumnPreferenceScope = .songs
     var bottomContentInset: CGFloat = 0
+    var isVerticalScrollEnabled: Bool = true
     var playlistId: UUID?
     @Binding var selectedSongIDs: Set<Song.ID>
     @Binding var sortOrder: [KeyPathComparator<Song>]
@@ -94,6 +95,7 @@ struct NativeSongTableView: NSViewRepresentable {
             coordinator.configureScrollBehavior(scrollView, for: style)
             reloadAll = true
         } else {
+            coordinator.configureScrollBehavior(scrollView, for: style)
             reloadAll = coordinator.updateColumnTitles()
         }
         coordinator.configureContentInsets(scrollView)
@@ -412,6 +414,21 @@ private final class InsetSongScrollView: NSScrollView {
         }
     }
 
+    var allowsVerticalScrolling = true {
+        didSet {
+            hasVerticalScroller = allowsVerticalScrolling
+            verticalScrollElasticity = allowsVerticalScrolling ? .automatic : .none
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if !allowsVerticalScrolling {
+            nextResponder?.scrollWheel(with: event)
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
     override func layout() {
         super.layout()
         applyDesiredInsets()
@@ -563,6 +580,9 @@ extension NativeSongTableView {
             // Folder columns can grow independently without being constrained by the last column.
             scrollView.hasHorizontalScroller = style == .compactFolder
             scrollView.autohidesScrollers = true
+            if let insetScrollView = scrollView as? InsetSongScrollView {
+                insetScrollView.allowsVerticalScrolling = parent.isVerticalScrollEnabled
+            }
             tableView?.columnAutoresizingStyle = .noColumnAutoresizing
         }
 

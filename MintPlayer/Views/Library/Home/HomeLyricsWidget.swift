@@ -2,6 +2,9 @@ import SwiftUI
 
 struct HomeLyricsWidget: View {
     let onShowLyrics: () -> Void
+    var topContentInset: CGFloat = 0
+    var cornerRadius: CGFloat = 20
+    var isCompact: Bool = false
 
     @EnvironmentObject private var audioPlayer: AudioPlayer
     @EnvironmentObject private var settings: SettingsManager
@@ -61,7 +64,8 @@ struct HomeLyricsWidget: View {
                 .contentShape(Rectangle())
                 .accessibilityHidden(true)
         }
-        .buttonStyle(MintContentButtonStyle(cornerRadius: 20, hoverOutset: 0))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .buttonStyle(MintContentButtonStyle(cornerRadius: cornerRadius, hoverOutset: 0))
         .disabled(audioPlayer.currentSong == nil)
         .help(settings.text(.showFullScreenLyrics))
         .accessibilityLabel(settings.text(.showFullScreenLyrics))
@@ -84,23 +88,39 @@ struct HomeLyricsWidget: View {
             case .loading:
                 loading
             case .synced(let lines):
-                SyncedLyricsView(lines: lines, activeLineIndex: activeLineIndex, style: .widget)
-                    .padding(.horizontal, 16)
-                    .mask(edgeFade)
+                if lines.count <= 2 {
+                    VStack(spacing: isCompact ? 4 : 6) {
+                        ForEach(lines) { line in
+                            Text(line.text)
+                                .font(.system(size: isCompact ? 11.5 : 13, weight: .semibold))
+                                .foregroundStyle(lyricsForeground.opacity(0.9))
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                    }
+                    .padding(.horizontal, isCompact ? 10 : 16)
+                    .padding(.top, topContentInset)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                } else {
+                    SyncedLyricsView(lines: lines, activeLineIndex: activeLineIndex, style: .widget)
+                        .padding(.horizontal, isCompact ? 10 : 16)
+                        .padding(.top, topContentInset)
+                        .mask(edgeFade)
+                }
             case .plainText(let lines):
                 if lines.isEmpty {
                     message(title: settings.text(.noLyrics), detail: settings.text(.emptyLyrics))
                 } else {
                     ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: isCompact ? 6 : 10) {
                             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                                 Text(line)
-                                    .font(.system(size: 12, weight: .semibold))
+                                    .font(.system(size: isCompact ? 10.5 : 12, weight: .semibold))
                                     .foregroundStyle(lyricsForeground.opacity(0.78))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
-                        .padding(16)
+                        .padding(isCompact ? 10 : 16)
                     }
                     .mask(edgeFade)
                 }
@@ -151,20 +171,20 @@ struct HomeLyricsWidget: View {
     }
 
     private func message(title: String, detail: String) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: isCompact ? 5 : 8) {
             Image(systemName: "text.quote")
-                .font(.system(size: 20))
+                .font(.system(size: isCompact ? 16 : 20))
                 .accessibilityHidden(true)
             Text(title)
-                .font(.headline)
+                .font(isCompact ? .subheadline.weight(.semibold) : .headline)
             Text(detail)
-                .font(.caption)
+                .font(isCompact ? .caption2 : .caption)
                 .foregroundStyle(lyricsForeground.opacity(0.78))
-                .lineLimit(3)
+                .lineLimit(isCompact ? 2 : 3)
         }
         .foregroundStyle(lyricsForeground)
         .multilineTextAlignment(.center)
-        .padding(16)
+        .padding(isCompact ? 10 : 16)
         .help(detail)
         .accessibilityElement(children: .combine)
     }

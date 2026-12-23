@@ -464,6 +464,18 @@ class MusicLibrary: ObservableObject {
             .sorted(by: albumSummarySort)
     }
 
+    func playCount(forAlbum album: AlbumSummary) -> Int {
+        (albumSongIDs[album.id] ?? []).reduce(0) { $0 + (songsByID[$1]?.playCount ?? 0) }
+    }
+
+    func latestDateAdded(forAlbum album: AlbumSummary) -> Date {
+        (albumSongIDs[album.id] ?? []).compactMap { songsByID[$0]?.dateAdded }.max() ?? .distantPast
+    }
+
+    func playCount(forArtist artist: ArtistSummary) -> Int {
+        (artistSongIDs[artist.id] ?? []).reduce(0) { $0 + (songsByID[$1]?.playCount ?? 0) }
+    }
+
     // 指定资料库中的歌曲
     func songs(in source: MusicLibrarySource) -> [Song] {
         songs.filter { isSong($0, from: source) }

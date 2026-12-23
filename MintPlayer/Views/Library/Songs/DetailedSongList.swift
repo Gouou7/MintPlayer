@@ -6,6 +6,7 @@ struct DetailedSongList: View {
     let songs: [Song]
     var columnPreferenceScope: NativeSongTableView.ColumnPreferenceScope = .songs
     var bottomContentInset: CGFloat = 0
+    var isVerticalScrollEnabled: Bool = true
     var playlistId: UUID?
     @Binding var selectedSongIDs: Set<Song.ID>
     @Binding var sortOrder: [KeyPathComparator<Song>]
@@ -16,6 +17,7 @@ struct DetailedSongList: View {
             style: .detailed,
             columnPreferenceScope: columnPreferenceScope,
             bottomContentInset: bottomContentInset,
+            isVerticalScrollEnabled: isVerticalScrollEnabled,
             playlistId: playlistId,
             selectedSongIDs: $selectedSongIDs,
             sortOrder: $sortOrder,

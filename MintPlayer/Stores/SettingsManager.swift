@@ -146,6 +146,26 @@ class SettingsManager: ObservableObject {
         text(count == 1 ? .oneAlbum : .albumCount, count)
     }
 
+    func favoriteWidgetCount(_ count: Int) -> String {
+        text(count == 1 ? .oneFavoriteWidgetCount : .favoriteWidgetCount, count)
+    }
+
+    func shuffleWidgetCount(_ count: Int) -> String {
+        text(count == 1 ? .oneShuffleWidgetCount : .shuffleWidgetCount, count)
+    }
+
+    func playlistCount(_ count: Int) -> String {
+        text(count == 1 ? .onePlaylist : .playlistCount, count)
+    }
+
+    func playCountShort(_ count: Int) -> String {
+        text(count == 1 ? .onePlayShort : .playCountShort, count)
+    }
+
+    func allAlbumsCount(_ count: Int) -> String {
+        text(count == 1 ? .oneAllAlbumsCount : .allAlbumsCount, count)
+    }
+
     func artistName(_ name: String) -> String {
         name.isEmpty || name == Song.unknownArtistName ? text(.unknownArtist) : name
     }
@@ -332,6 +352,29 @@ enum L10n {
         case quickPlay
         case favoriteWidgetSubtitle
         case shuffleWidgetSubtitle
+        case favoriteWidgetCount
+        case oneFavoriteWidgetCount
+        case shuffleWidgetCount
+        case oneShuffleWidgetCount
+        case upNextCount
+        case libraryOverview
+        case totalPlays
+        case playCountShort
+        case onePlayShort
+        case playAll
+        case quickPlaylists
+        case mostPlayed
+        case topTracksCount
+        case playlistCount
+        case onePlaylist
+        case topArtists
+        case allArtists
+        case byPlayCount
+        case exploreAlbums
+        case recentlyAdded
+        case frequentAlbums
+        case allAlbumsCount
+        case oneAllAlbumsCount
         case lyricsWidgetIdle
         case showFullScreenLyrics
         case playFavoriteSongs
@@ -379,6 +422,7 @@ enum L10n {
         case upNext
         case volume
         case showLyrics
+        case showArtwork
         case addToFavorites
         case removeFromFavorites
         case queueEmpty
@@ -601,6 +645,29 @@ enum L10n {
         .quickPlay: "Quick play",
         .favoriteWidgetSubtitle: "Play favorite songs",
         .shuffleWidgetSubtitle: "All songs in the library",
+        .favoriteWidgetCount: "%ld favorites",
+        .oneFavoriteWidgetCount: "%ld favorite",
+        .shuffleWidgetCount: "All %ld songs",
+        .oneShuffleWidgetCount: "%ld song",
+        .upNextCount: "%ld up next",
+        .libraryOverview: "Library",
+        .totalPlays: "Plays",
+        .playCountShort: "%ld plays",
+        .onePlayShort: "%ld play",
+        .playAll: "Play All",
+        .quickPlaylists: "Quick Playlists",
+        .mostPlayed: "Most Played",
+        .topTracksCount: "Top %ld",
+        .playlistCount: "%ld playlists",
+        .onePlaylist: "%ld playlist",
+        .topArtists: "Top Artists",
+        .allArtists: "All Artists",
+        .byPlayCount: "By play count",
+        .exploreAlbums: "Explore Albums",
+        .recentlyAdded: "Recently Added",
+        .frequentAlbums: "Most Played",
+        .allAlbumsCount: "All %ld albums",
+        .oneAllAlbumsCount: "All %ld album",
         .lyricsWidgetIdle: "Play a song to see lyrics",
         .showFullScreenLyrics: "Open Lyrics in Main Window",
         .playFavoriteSongs: "Play your favorite songs",
@@ -648,6 +715,7 @@ enum L10n {
         .upNext: "Up Next",
         .volume: "Volume",
         .showLyrics: "Show Lyrics",
+        .showArtwork: "Show Artwork",
         .addToFavorites: "Add to Favorites",
         .removeFromFavorites: "Remove from Favorites",
         .queueEmpty: "No songs in the queue",
@@ -858,6 +926,29 @@ enum L10n {
         .quickPlay: "快速播放",
         .favoriteWidgetSubtitle: "播放喜欢的歌曲",
         .shuffleWidgetSubtitle: "资料库中的所有歌曲",
+        .favoriteWidgetCount: "%ld 首最爱",
+        .oneFavoriteWidgetCount: "%ld 首最爱",
+        .shuffleWidgetCount: "全部 %ld 首",
+        .oneShuffleWidgetCount: "全部 %ld 首",
+        .upNextCount: "%ld 首待播",
+        .libraryOverview: "资料库概览",
+        .totalPlays: "累计播放",
+        .playCountShort: "%ld 次",
+        .onePlayShort: "%ld 次",
+        .playAll: "全部播放",
+        .quickPlaylists: "快速歌单",
+        .mostPlayed: "最多播放",
+        .topTracksCount: "Top %ld",
+        .playlistCount: "%ld 个歌单",
+        .onePlaylist: "%ld 个歌单",
+        .topArtists: "常听艺人",
+        .allArtists: "全部艺人",
+        .byPlayCount: "按播放次数",
+        .exploreAlbums: "探索专辑",
+        .recentlyAdded: "最近添加",
+        .frequentAlbums: "常听专辑",
+        .allAlbumsCount: "全部 %ld 张专辑",
+        .oneAllAlbumsCount: "全部 %ld 张专辑",
         .lyricsWidgetIdle: "播放歌曲后显示歌词",
         .showFullScreenLyrics: "在主窗口中打开歌词",
         .playFavoriteSongs: "播放收藏的歌曲",
@@ -905,6 +996,7 @@ enum L10n {
         .upNext: "待播",
         .volume: "音量",
         .showLyrics: "显示歌词",
+        .showArtwork: "显示封面",
         .addToFavorites: "添加到喜欢的音乐",
         .removeFromFavorites: "从喜欢的音乐中移除",
         .queueEmpty: "播放队列为空",

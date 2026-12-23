@@ -162,7 +162,7 @@ private struct ArtistTile: View {
     }
 }
 
-private struct ArtistDetailView: View {
+struct ArtistDetailView: View {
     @EnvironmentObject private var audioPlayer: AudioPlayer
     @EnvironmentObject private var musicLibrary: MusicLibrary
     @EnvironmentObject private var settings: SettingsManager
