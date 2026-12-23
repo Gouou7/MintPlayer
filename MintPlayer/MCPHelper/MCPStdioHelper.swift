@@ -211,7 +211,7 @@ private final class MCPStdioBridge {
     }
 
     private var isEnabled: Bool {
-        let domain = bundleIdentifier as CFString
+        let domain = AppConfiguration.sharedDefaultsSuiteName as CFString
         CFPreferencesAppSynchronize(domain)
         return CFPreferencesCopyAppValue(AppConfiguration.mcpEnabledKey as CFString, domain) as? Bool == true
     }
@@ -237,7 +237,8 @@ private final class MCPStdioBridge {
 
     private func text(_ key: L10n.Key) -> String {
         let saved = CFPreferencesCopyAppValue(
-            AppConfiguration.userDefaultsKey("settings.language") as CFString, bundleIdentifier as CFString
+            AppConfiguration.userDefaultsKey("settings.language") as CFString,
+            AppConfiguration.sharedDefaultsSuiteName as CFString
         ) as? String
         let language = (saved.flatMap(AppLanguage.init(rawValue:)) ?? .system).resolved
         return L10n.text(key, language: language)

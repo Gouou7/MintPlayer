@@ -1034,7 +1034,7 @@ extension NativeSongTableView {
 
         private func visibleColumns(for style: Style) -> [NativeSongColumn] {
             guard let key = columnPreferenceKey(for: style),
-                  let storedValues = UserDefaults.standard.stringArray(forKey: key)
+                  let storedValues = AppConfiguration.sharedUserDefaults.stringArray(forKey: key)
             else {
                 return defaultVisibleColumns(for: style)
             }
@@ -1058,7 +1058,7 @@ extension NativeSongTableView {
 
         private func saveVisibleColumns(_ columns: [NativeSongColumn], for style: Style) {
             guard let key = columnPreferenceKey(for: style) else { return }
-            UserDefaults.standard.set(columns.map(\.rawValue), forKey: key)
+            AppConfiguration.sharedUserDefaults.set(columns.map(\.rawValue), forKey: key)
         }
 
         private func isColumnVisible(_ column: NativeSongColumn, for style: Style) -> Bool {
@@ -1090,7 +1090,7 @@ extension NativeSongTableView {
 
         private func savedColumnWidths(for style: Style) -> [String: CGFloat] {
             guard let key = columnWidthPreferenceKey(for: style),
-                  let storedWidths = UserDefaults.standard.dictionary(forKey: key) as? [String: Double]
+                  let storedWidths = AppConfiguration.sharedUserDefaults.dictionary(forKey: key) as? [String: Double]
             else { return [:] }
 
             return storedWidths.mapValues { CGFloat($0) }
@@ -1112,7 +1112,7 @@ extension NativeSongTableView {
                 guard let column = NativeSongColumn(rawValue: tableColumn.identifier.rawValue) else { continue }
                 widths[column.rawValue] = Double(max(tableColumn.minWidth, tableColumn.width))
             }
-            UserDefaults.standard.set(widths, forKey: key)
+            AppConfiguration.sharedUserDefaults.set(widths, forKey: key)
         }
 
         private func visibleColumnsFromTable() -> [NativeSongColumn] {

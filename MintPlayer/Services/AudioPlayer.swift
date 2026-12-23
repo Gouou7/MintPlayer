@@ -55,7 +55,7 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     override init() {
-        let storedVolume = UserDefaults.standard.object(forKey: volumeDefaultsKey) as? Float
+        let storedVolume = AppConfiguration.sharedUserDefaults.object(forKey: volumeDefaultsKey) as? Float
         volume = min(max(storedVolume ?? 0.7, 0), 1)
         super.init()
 
@@ -544,7 +544,7 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         } else {
             audioPlayer?.volume = normalizedValue
         }
-        UserDefaults.standard.set(normalizedValue, forKey: volumeDefaultsKey)
+        AppConfiguration.sharedUserDefaults.set(normalizedValue, forKey: volumeDefaultsKey)
     }
 
     func setVolumeFromSlider(_ value: Float) {
@@ -915,7 +915,7 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     private func loadPlaybackSession() -> PlaybackSession? {
-        guard let data = UserDefaults.standard.data(forKey: playbackSessionDefaultsKey) else { return nil }
+        guard let data = AppConfiguration.sharedUserDefaults.data(forKey: playbackSessionDefaultsKey) else { return nil }
         return try? JSONDecoder().decode(PlaybackSession.self, from: data)
     }
 
@@ -934,7 +934,7 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         )
 
         if let data = try? JSONEncoder().encode(session) {
-            UserDefaults.standard.set(data, forKey: playbackSessionDefaultsKey)
+            AppConfiguration.sharedUserDefaults.set(data, forKey: playbackSessionDefaultsKey)
         }
     }
 

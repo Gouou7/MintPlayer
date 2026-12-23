@@ -16,7 +16,7 @@ class SettingsManager: ObservableObject {
     private let lyricsEncodingsKey = AppConfiguration.userDefaultsKey("settings.lyrics.encodings")
     private let lyricsOffsetsKey = AppConfiguration.userDefaultsKey("settings.lyrics.offsets")
 
-    private let userDefaults = UserDefaults.standard
+    private let userDefaults = AppConfiguration.sharedUserDefaults
     private let themeKey = AppConfiguration.userDefaultsKey("settings.theme")
     private let languageKey = AppConfiguration.userDefaultsKey("settings.language")
     private let lyricsPresentationModeKey = AppConfiguration.userDefaultsKey("settings.lyrics.presentationMode")
@@ -38,6 +38,7 @@ class SettingsManager: ObservableObject {
         if let languageString = userDefaults.string(forKey: languageKey), let savedLanguage = AppLanguage(rawValue: languageString) {
             language = savedLanguage
         }
+        syncSystemPreferredLanguages()
         if let modeString = userDefaults.string(forKey: lyricsPresentationModeKey),
            let savedMode = LyricsPresentationMode(rawValue: modeString) {
             lyricsPresentationMode = savedMode
@@ -68,6 +69,18 @@ class SettingsManager: ObservableObject {
     func updateLanguage(_ newLanguage: AppLanguage) {
         language = newLanguage
         saveSettings()
+        syncSystemPreferredLanguages()
+    }
+
+    private func syncSystemPreferredLanguages() {
+        switch language {
+        case .system:
+            UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+        case .chinese:
+            UserDefaults.standard.set(["zh-Hans"], forKey: "AppleLanguages")
+        case .english:
+            UserDefaults.standard.set(["en"], forKey: "AppleLanguages")
+        }
     }
 
     func updateLyricsPresentationMode(_ newMode: LyricsPresentationMode) {
@@ -491,7 +504,7 @@ enum L10n {
     }
 
     static func current(_ key: Key, _ arguments: CVarArg...) -> String {
-        let storedLanguage = UserDefaults.standard.string(forKey: AppConfiguration.userDefaultsKey("settings.language"))
+        let storedLanguage = AppConfiguration.sharedUserDefaults.string(forKey: AppConfiguration.userDefaultsKey("settings.language"))
         let language = (storedLanguage.flatMap(AppLanguage.init(rawValue:)) ?? .system).resolved
         return text(key, language: language, arguments: arguments)
     }

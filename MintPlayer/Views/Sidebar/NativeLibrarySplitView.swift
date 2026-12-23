@@ -15,9 +15,9 @@ final class LibrarySidebarState: ObservableObject {
             guard columnVisibility != oldValue else { return }
             switch columnVisibility {
             case .detailOnly:
-                UserDefaults.standard.set(true, forKey: Self.defaultsKey)
+                AppConfiguration.sharedUserDefaults.set(true, forKey: Self.defaultsKey)
             case .all, .doubleColumn:
-                UserDefaults.standard.set(false, forKey: Self.defaultsKey)
+                AppConfiguration.sharedUserDefaults.set(false, forKey: Self.defaultsKey)
             default:
                 break
             }
@@ -27,7 +27,7 @@ final class LibrarySidebarState: ObservableObject {
     var isCollapsed: Bool { columnVisibility == .detailOnly }
 
     init() {
-        columnVisibility = UserDefaults.standard.bool(forKey: Self.defaultsKey) ? .detailOnly : .all
+        columnVisibility = AppConfiguration.sharedUserDefaults.bool(forKey: Self.defaultsKey) ? .detailOnly : .all
     }
 
     func toggle() {

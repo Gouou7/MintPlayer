@@ -100,7 +100,7 @@ xcodebuild -project MintPlayer.xcodeproj -scheme MintPlayer -configuration Debug
 
 获得 Release 构建授权后，将 `Debug` 改为 `Release`。打包正式版本时，当前提交应有有效的发布标签。在 Xcode 中运行时，打开工程，选择 `MintPlayer` 和 `My Mac`，然后按 `Command + R`。
 
-Debug 使用 `Mint Player Debug.app`、Bundle ID `dev.govo.mintplayer.debug`、Application Support 目录 `MintPlayer-Debug` 和偏好设置前缀 `mintPlayer.debug`。Release 使用 `Mint Player.app` 以及 `MintPlayer` / `mintPlayer` 存储命名空间。须保持两者隔离。
+Debug 使用 `Mint Player Debug.app`、Bundle ID `dev.govo.mintplayer.debug` 以及独立的 MCP socket，但与 Release 共用 `MintPlayer` Application Support 目录和 `dev.govo.mintplayer` / `mintPlayer` 偏好设置命名空间（通过 `AppConfiguration.sharedUserDefaults` 访问）。Release 使用 `Mint Player.app` 和 Bundle ID `dev.govo.mintplayer`。
 
 用户要求手动验证时，覆盖受影响的范围：
 

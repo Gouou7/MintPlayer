@@ -1412,14 +1412,14 @@ enum WindowFramePersistence {
     }
 
     static func savedFrame(for window: Window) -> CGRect? {
-        guard let frameString = UserDefaults.standard.string(forKey: key(for: window)) else { return nil }
+        guard let frameString = AppConfiguration.sharedUserDefaults.string(forKey: key(for: window)) else { return nil }
 
         let frame = NSRectFromString(frameString)
         return frame.isEmpty ? nil : frame
     }
 
     static func saveFrame(_ frame: CGRect, for window: Window) {
-        UserDefaults.standard.set(NSStringFromRect(frame), forKey: key(for: window))
+        AppConfiguration.sharedUserDefaults.set(NSStringFromRect(frame), forKey: key(for: window))
     }
 
     static func constrainedFrame(_ frame: CGRect, minimumSize: CGSize, displayFrame: CGRect) -> CGRect {

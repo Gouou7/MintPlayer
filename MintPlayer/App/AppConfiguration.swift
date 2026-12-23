@@ -3,18 +3,24 @@ import Foundation
 enum AppConfiguration {
 #if DEBUG
     static let displayName = "Mint Player Debug"
-    static let supportDirectoryName = "MintPlayer-Debug"
-    static let userDefaultsPrefix = "mintPlayer.debug"
     static let mcpDirectoryName = "mp-mcp-debug"
 #else
     static let displayName = "Mint Player"
-    static let supportDirectoryName = "MintPlayer"
-    static let userDefaultsPrefix = "mintPlayer"
     static let mcpDirectoryName = "mp-mcp"
 #endif
 
+    static let sharedDefaultsSuiteName = "dev.govo.mintplayer"
+    static let supportDirectoryName = "MintPlayer"
+    static let userDefaultsPrefix = "mintPlayer"
     static let mcpHelperName = "mintplayer-mcp"
     static let mcpEnabledKey = userDefaultsKey("settings.mcp.enabled")
+
+    static var sharedUserDefaults: UserDefaults {
+        if Bundle.main.bundleIdentifier == sharedDefaultsSuiteName {
+            return .standard
+        }
+        return UserDefaults(suiteName: sharedDefaultsSuiteName) ?? .standard
+    }
 
     static func userDefaultsKey(_ key: String) -> String {
         "\(userDefaultsPrefix).\(key)"

@@ -6,9 +6,9 @@ struct SidebarView: View {
     @EnvironmentObject private var musicLibrary: MusicLibrary
     @EnvironmentObject private var settings: SettingsManager
 
-    @AppStorage(AppConfiguration.userDefaultsKey("sidebar.playlists.isExpanded")) private var isPlaylistsExpanded = true
-    @AppStorage(AppConfiguration.userDefaultsKey("sidebar.folders.isExpanded")) private var isFoldersExpanded = true
-    @AppStorage(AppConfiguration.userDefaultsKey("sidebar.library.order")) private var libraryOrderStorage = LibrarySidebarItem.allCases.map(\.rawValue).joined(separator: ",")
+    @AppStorage(AppConfiguration.userDefaultsKey("sidebar.playlists.isExpanded"), store: AppConfiguration.sharedUserDefaults) private var isPlaylistsExpanded = true
+    @AppStorage(AppConfiguration.userDefaultsKey("sidebar.folders.isExpanded"), store: AppConfiguration.sharedUserDefaults) private var isFoldersExpanded = true
+    @AppStorage(AppConfiguration.userDefaultsKey("sidebar.library.order"), store: AppConfiguration.sharedUserDefaults) private var libraryOrderStorage = LibrarySidebarItem.allCases.map(\.rawValue).joined(separator: ",")
     @State private var playlistEditorDraft: PlaylistEditorDraft?
     @State private var playlistPendingDeletion: Playlist?
     @State private var folderPendingDeletion: MusicLibrarySource?
