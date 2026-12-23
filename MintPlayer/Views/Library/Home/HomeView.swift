@@ -332,7 +332,6 @@ struct HomeView: View {
                     selectedSongIDs: $selectedSongIDs,
                     sortOrder: $sortOrder
                 )
-                .frame(height: CGFloat(displayedSongs.count) * 60 + 44)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -305,10 +305,10 @@ struct ArtistDetailView: View {
                 DetailedSongList(
                     songs: visibleArtistSongs,
                     columnPreferenceScope: .artistDetail,
+                    isVerticalScrollEnabled: false,
                     selectedSongIDs: $selectedSongIDs,
                     sortOrder: $songSortOrder
                 )
-                .frame(height: songTableHeight(for: visibleArtistSongs.count))
                 .frame(maxWidth: .infinity)
             }
         }
@@ -368,10 +368,6 @@ struct ArtistDetailView: View {
     private func pruneSongSelection() {
         let visibleIDs = Set(visibleArtistSongs.map(\.id))
         selectedSongIDs = selectedSongIDs.filter { visibleIDs.contains($0) }
-    }
-
-    private func songTableHeight(for count: Int) -> CGFloat {
-        min(max(CGFloat(max(count, 1)) * 58 + 36, 180), 620)
     }
 }
 

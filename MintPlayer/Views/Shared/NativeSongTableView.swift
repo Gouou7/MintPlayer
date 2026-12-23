@@ -105,6 +105,36 @@ struct NativeSongTableView: NSViewRepresentable {
         coordinator.syncSelectionToTable()
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView scrollView: NSScrollView, context: Context) -> CGSize? {
+        guard !isVerticalScrollEnabled, let tableView = scrollView.documentView as? NSTableView else {
+            return nil
+        }
+
+        let headerHeight = scrollView.contentView.contentInsets.top > 0
+            ? scrollView.contentView.contentInsets.top
+            : (tableView.headerView?.frame.height ?? NativeSongTableMetrics.headerHeight)
+        let bodyHeight: CGFloat
+        if songs.isEmpty {
+            bodyHeight = 0
+        } else {
+            let insetVerticalPadding: CGFloat = tableView.style == .inset ? 20 : 0
+            let estimatedBodyHeight = insetVerticalPadding + CGFloat(songs.count) * (style.rowHeight + tableView.intercellSpacing.height)
+            let measuredBodyHeight: CGFloat
+            if tableView.numberOfRows == songs.count {
+                let bottomPadding: CGFloat = tableView.style == .inset ? 10 : 0
+                measuredBodyHeight = max(
+                    tableView.fittingSize.height,
+                    tableView.rect(ofRow: tableView.numberOfRows - 1).maxY + bottomPadding
+                )
+            } else {
+                measuredBodyHeight = 0
+            }
+            bodyHeight = max(measuredBodyHeight, estimatedBodyHeight)
+        }
+        let height = headerHeight + bodyHeight + max(0, bottomContentInset)
+        return CGSize(width: proposal.width ?? scrollView.bounds.width, height: height)
+    }
+
     private func configureBackground(for style: Style, tableView: NSTableView, scrollView: NSScrollView) {
         switch style {
         case .detailed, .compactFolder:
@@ -420,6 +450,7 @@ private final class InsetSongScrollView: NSScrollView {
         didSet {
             hasVerticalScroller = allowsVerticalScrolling
             verticalScrollElasticity = allowsVerticalScrolling ? .automatic : .none
+            applyDesiredInsets()
         }
     }
 
@@ -458,6 +489,14 @@ private final class InsetSongScrollView: NSScrollView {
         let scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
         if !self.scrollerInsets.isApproximatelyEqual(to: scrollerInsets) {
             self.scrollerInsets = scrollerInsets
+        }
+
+        let topOriginY = -contentView.contentInsets.top
+        if !allowsVerticalScrolling, abs(contentView.bounds.origin.y - topOriginY) > 0.5 {
+            var origin = contentView.bounds.origin
+            origin.y = topOriginY
+            contentView.scroll(to: origin)
+            reflectScrolledClipView(contentView)
         }
     }
 }

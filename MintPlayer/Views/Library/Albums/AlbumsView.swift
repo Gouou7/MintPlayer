@@ -189,10 +189,10 @@ struct AlbumDetailView: View {
                 DetailedSongList(
                     songs: visibleSongs,
                     columnPreferenceScope: .albumDetail,
+                    isVerticalScrollEnabled: false,
                     selectedSongIDs: $selectedSongIDs,
                     sortOrder: $songSortOrder
                 )
-                .frame(height: songTableHeight(for: visibleSongs.count))
                 .frame(maxWidth: .infinity)
 
                 Text(footerText)
@@ -305,10 +305,6 @@ struct AlbumDetailView: View {
     private func formatDuration(_ duration: TimeInterval) -> String {
         let minutes = Int(duration) / 60
         return "\(minutes) \(settings.text(.minutesShort))"
-    }
-
-    private func songTableHeight(for count: Int) -> CGFloat {
-        min(max(CGFloat(max(count, 1)) * 58 + 36, 180), 620)
     }
 }
 
