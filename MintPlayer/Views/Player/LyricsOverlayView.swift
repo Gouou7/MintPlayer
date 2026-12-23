@@ -829,7 +829,7 @@ private struct PlaybackToggleButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                .foregroundStyle(isActive ? Color.primary : Color.primary.opacity(0.38))
                 .frame(width: hoverSize, height: hoverSize)
                 .scaleEffect(configuration.isPressed && !reducesMotion ? 0.92 : 1)
                 .opacity(configuration.isPressed ? 0.78 : 1)
@@ -837,13 +837,10 @@ private struct PlaybackToggleButtonStyle: ButtonStyle {
                 .background {
                     if configuration.isPressed {
                         Circle()
-                            .fill(isActive ? MintTheme.activePressedFill : MintTheme.pressedFill)
+                            .fill(MintTheme.pressedFill)
                     } else if isHovered {
                         Circle()
-                            .fill(isActive ? MintTheme.activeHoverFill : MintTheme.hoverFill)
-                    } else if isActive {
-                        Circle()
-                            .fill(MintTheme.activeFill)
+                            .fill(MintTheme.hoverFill)
                     }
                 }
                 .animation(reducesMotion ? nil : .snappy(duration: 0.16), value: isHovered)

@@ -11,9 +11,6 @@ enum MintTheme {
     static let invertedForeground = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
     })
-    static let activeFill = Color.primary.opacity(0.12)
-    static let activeHoverFill = Color.primary.opacity(0.16)
-    static let activePressedFill = Color.primary.opacity(0.20)
     static let hoverFill = Color.primary.opacity(0.07)
     static let pressedFill = Color.primary.opacity(0.12)
     static let contentHoverStroke = Color.primary.opacity(0.12)
@@ -78,13 +75,10 @@ struct MintPlainIconButtonStyle: ButtonStyle {
                 .foregroundStyle(isActive ? Color.primary : inactiveForeground)
                 .background {
                     if configuration.isPressed {
-                        shape.fill(isActive ? MintTheme.activePressedFill : MintTheme.pressedFill)
+                        shape.fill(MintTheme.pressedFill)
                             .frame(width: hoverSize.width, height: hoverSize.height)
                     } else if isHovered {
-                        shape.fill(isActive ? MintTheme.activeHoverFill : MintTheme.hoverFill)
-                            .frame(width: hoverSize.width, height: hoverSize.height)
-                    } else if isActive {
-                        shape.fill(MintTheme.activeFill)
+                        shape.fill(MintTheme.hoverFill)
                             .frame(width: hoverSize.width, height: hoverSize.height)
                     }
                 }

@@ -356,7 +356,7 @@ private struct PlayerIconButton: View {
         .buttonStyle(
             PlayerBarIconButtonStyle(
                 isActive: isActive,
-                inactiveColor: usesSecondaryInactiveColor ? .secondary : .primary
+                inactiveColor: usesSecondaryInactiveColor ? Color.primary.opacity(0.38) : .primary
             )
         )
         .disabled(isDisabled)
@@ -391,13 +391,10 @@ private struct PlayerBarIconButtonStyle: ButtonStyle {
                 .foregroundStyle(isActive ? Color.primary : inactiveColor)
                 .background {
                     if configuration.isPressed {
-                        Circle().fill(isActive ? MintTheme.activePressedFill : MintTheme.pressedFill)
+                        Circle().fill(MintTheme.pressedFill)
                             .frame(width: hoverSize, height: hoverSize)
                     } else if isHovered {
-                        Circle().fill(isActive ? MintTheme.activeHoverFill : MintTheme.hoverFill)
-                            .frame(width: hoverSize, height: hoverSize)
-                    } else if isActive {
-                        Circle().fill(MintTheme.activeFill)
+                        Circle().fill(MintTheme.hoverFill)
                             .frame(width: hoverSize, height: hoverSize)
                     }
                 }

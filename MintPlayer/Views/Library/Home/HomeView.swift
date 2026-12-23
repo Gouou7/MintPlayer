@@ -1,6 +1,20 @@
 import SwiftUI
 
 struct HomeView: View {
+    private enum SongListDetail: Equatable {
+        case recentSongs
+        case mostPlayed
+        case playlist(UUID)
+
+        var toolbarID: String {
+            switch self {
+            case .recentSongs: return "home.recentSongs"
+            case .mostPlayed: return "home.mostPlayed"
+            case .playlist(let id): return "home.playlist.\(id.uuidString)"
+            }
+        }
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @EnvironmentObject private var musicLibrary: MusicLibrary
     @EnvironmentObject private var settings: SettingsManager
@@ -9,17 +23,17 @@ struct HomeView: View {
     let onShowLyrics: () -> Void
 
     @State private var searchText = ""
-    @State private var showsRecentSongs = false
-    @State private var recentSearchText = ""
+    @State private var activeSongListDetail: SongListDetail?
+    @State private var detailSearchText = ""
     @State private var recentSongs: [Song] = []
     @State private var recentPlaybackSongs: [Song] = []
     @State private var suggestedSong: Song?
     @State private var displayedSongs: [Song] = []
-    @State private var displayedRecentSongs: [Song] = []
+    @State private var displayedDetailSongs: [Song] = []
     @State private var selectedSongIDs = Set<Song.ID>()
-    @State private var recentSelectedSongIDs = Set<Song.ID>()
+    @State private var detailSelectedSongIDs = Set<Song.ID>()
     @State private var sortOrder: [KeyPathComparator<Song>] = []
-    @State private var recentSortOrder: [KeyPathComparator<Song>] = []
+    @State private var detailSortOrder: [KeyPathComparator<Song>] = []
 
     @State private var albumFilter: HomeAlbumFilter = .recentlyAdded
     @State private var mostPlayedSongs: [Song] = []
@@ -51,12 +65,12 @@ struct HomeView: View {
         reducesMotion ? .easeInOut(duration: 0.16) : .spring(duration: 0.32, bounce: 0)
     }
 
-    private var overviewTransition: AnyTransition {
-        reducesMotion ? .opacity : .move(edge: .leading).combined(with: .opacity)
+    private var songListDetailTransition: AnyTransition {
+        reducesMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity)
     }
 
-    private var recentDetailTransition: AnyTransition {
-        reducesMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity)
+    private var isShowingDetail: Bool {
+        selectedAlbum != nil || selectedArtist != nil || activeSongListDetail != nil
     }
 
     private var isSearching: Bool {
@@ -83,42 +97,50 @@ struct HomeView: View {
         )
     }
 
-    private var recentSearchTextBinding: Binding<String> {
+    private var detailSearchTextBinding: Binding<String> {
         Binding(
-            get: { recentSearchText },
+            get: { detailSearchText },
             set: {
-                recentSearchText = $0
-                rebuildDisplayedRecentSongs()
+                detailSearchText = $0
+                rebuildDisplayedDetailSongs()
             }
         )
     }
 
-    private var recentSortOrderBinding: Binding<[KeyPathComparator<Song>]> {
+    private var detailSortOrderBinding: Binding<[KeyPathComparator<Song>]> {
         Binding(
-            get: { recentSortOrder },
+            get: { detailSortOrder },
             set: {
-                recentSortOrder = $0
-                rebuildDisplayedRecentSongs()
+                detailSortOrder = $0
+                rebuildDisplayedDetailSongs()
             }
         )
     }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if let selectedAlbum {
-                AlbumDetailView(
-                    album: selectedAlbum,
-                    searchText: $albumSearchText,
-                    artworkTransitionNamespace: selectedArtist == nil ? homeAlbumArtworkNamespace : homeArtistAlbumArtworkNamespace,
-                    artworkTransitionID: selectedAlbum.id
-                ) {
-                    withAnimation(detailTransitionAnimation) {
-                        albumSearchText = ""
-                        self.selectedAlbum = nil
-                    }
+            Group {
+                if isSearching {
+                    searchResults
+                } else {
+                    overview
                 }
-                .zIndex(3)
-            } else if let selectedArtist {
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(isShowingDetail ? 0 : 1)
+            .offset(x: activeSongListDetail != nil && !reducesMotion ? -36 : 0)
+            .allowsHitTesting(!isShowingDetail)
+            .accessibilityHidden(isShowingDetail)
+            .zIndex(0)
+
+            if let detail = activeSongListDetail {
+                songListDetailView(for: detail)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(songListDetailTransition)
+                    .zIndex(1)
+            }
+
+            if let selectedArtist, selectedAlbum == nil {
                 ArtistDetailView(
                     artist: selectedArtist,
                     searchText: $artistSearchText,
@@ -140,22 +162,21 @@ struct HomeView: View {
                     }
                 )
                 .zIndex(2)
-            } else if showsRecentSongs {
-                recentSongsDetail
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .transition(recentDetailTransition)
-                    .zIndex(1)
-            } else {
-                Group {
-                    if isSearching {
-                        searchResults
-                    } else {
-                        overview
+            }
+
+            if let selectedAlbum {
+                AlbumDetailView(
+                    album: selectedAlbum,
+                    searchText: $albumSearchText,
+                    artworkTransitionNamespace: selectedArtist == nil ? homeAlbumArtworkNamespace : homeArtistAlbumArtworkNamespace,
+                    artworkTransitionID: selectedAlbum.id
+                ) {
+                    withAnimation(detailTransitionAnimation) {
+                        albumSearchText = ""
+                        self.selectedAlbum = nil
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .transition(overviewTransition)
-                .zIndex(0)
+                .zIndex(3)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -163,17 +184,27 @@ struct HomeView: View {
         .transformPreference(LibraryToolbarPreferenceKey.self) { configuration in
             if selectedAlbum == nil && selectedArtist == nil {
                 configuration = LibraryToolbarConfiguration(
-                    id: showsRecentSongs ? "home.recentSongs" : "home",
-                    searchText: showsRecentSongs ? recentSearchTextBinding : searchTextBinding,
+                    id: activeSongListDetail?.toolbarID ?? "home",
+                    searchText: activeSongListDetail != nil ? detailSearchTextBinding : searchTextBinding,
                     searchPrompt: settings.text(.searchSongs),
-                    sortOrder: showsRecentSongs ? recentSortOrderBinding : (isSearching ? sortOrderBinding : nil),
-                    backTitle: showsRecentSongs ? settings.text(.home) : nil,
-                    onBack: showsRecentSongs ? returnHome : nil
+                    sortOrder: activeSongListDetail != nil ? detailSortOrderBinding : (isSearching ? sortOrderBinding : nil),
+                    backTitle: activeSongListDetail != nil ? settings.text(.home) : nil,
+                    onBack: activeSongListDetail != nil ? returnHome : nil
                 )
             }
         }
         .onAppear(perform: refreshLibraryContent)
         .onChange(of: musicLibrary.songs) { _, _ in refreshLibraryContent() }
+        .onChange(of: musicLibrary.playlists) { _, playlists in
+            if case .playlist(let id) = activeSongListDetail {
+                if playlists.contains(where: { $0.id == id }) {
+                    rebuildDisplayedDetailSongs()
+                } else {
+                    activeSongListDetail = nil
+                    detailSearchText = ""
+                }
+            }
+        }
         .onChange(of: musicLibrary.albumSummaries) { _, albums in
             refreshDiscoverySections()
             if let selectedAlbum, !albums.contains(where: { $0.id == selectedAlbum.id }) {
@@ -236,6 +267,7 @@ struct HomeView: View {
                         contentWidth: contentWidth,
                         sideInset: sideInset,
                         albumArtworkNamespace: homeAlbumArtworkNamespace,
+                        activeTransitionAlbumID: selectedArtist == nil ? selectedAlbum?.id : nil,
                         onSelectAlbum: openAlbumDetail,
                         onBrowseAllAlbums: { onNavigate(.albums) }
                     )
@@ -245,6 +277,7 @@ struct HomeView: View {
                         contentWidth: contentWidth,
                         sideInset: sideInset,
                         artistArtworkNamespace: homeArtistArtworkNamespace,
+                        activeTransitionArtistID: selectedArtist?.id,
                         onSelectArtist: openArtistDetail,
                         onBrowseAllArtists: { onNavigate(.artists) }
                     )
@@ -253,7 +286,8 @@ struct HomeView: View {
                         mostPlayedSongs: mostPlayedSongs,
                         contentWidth: contentWidth,
                         sideInset: sideInset,
-                        onNavigate: onNavigate
+                        onSelectMostPlayed: { openSongListDetail(.mostPlayed) },
+                        onSelectPlaylist: { openSongListDetail(.playlist($0.id)) }
                     )
                 }
             }
@@ -280,11 +314,7 @@ struct HomeView: View {
 
                 if recentSongs.count > recentSongLimit {
                     Button {
-                        recentSearchText = ""
-                        rebuildDisplayedRecentSongs()
-                        withAnimation(drillDownAnimation) {
-                            showsRecentSongs = true
-                        }
+                        openSongListDetail(.recentSongs)
                     } label: {
                         HStack(spacing: 4) {
                             Text(settings.text(.showMore))
@@ -318,28 +348,67 @@ struct HomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var recentSongsDetail: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text(settings.text(.recentlyPlayed))
-                .font(.title2.bold())
+    private func songListDetailView(for detail: SongListDetail) -> some View {
+        let playlist: Playlist? = {
+            if case .playlist(let id) = detail {
+                return musicLibrary.playlists.first { $0.id == id }
+            }
+            return nil
+        }()
+        let title: String = {
+            switch detail {
+            case .recentSongs: return settings.text(.recentlyPlayed)
+            case .mostPlayed: return settings.text(.mostPlayed)
+            case .playlist: return playlist?.name ?? settings.text(.playlists)
+            }
+        }()
+        let emptySystemImage: String = {
+            switch detail {
+            case .recentSongs: return "clock"
+            case .mostPlayed: return "flame.fill"
+            case .playlist: return "music.note.list"
+            }
+        }()
+        let emptyTitle: String = {
+            if !detailSearchText.isEmpty { return settings.text(.noMatchingSongs) }
+            switch detail {
+            case .recentSongs: return settings.text(.noRecentlyPlayed)
+            case .mostPlayed: return settings.text(.noSongsYet)
+            case .playlist: return settings.text(.emptyPlaylist)
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.title2.bold())
+                if let description = playlist?.description, !description.isEmpty {
+                    Text(description)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
             HStack(spacing: 16) {
-                HomeSearchPlaybackControls(songs: displayedRecentSongs)
-                Text(settings.songCount(displayedRecentSongs.count))
+                HomeSearchPlaybackControls(songs: displayedDetailSongs)
+                Text(settings.songCount(displayedDetailSongs.count))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            if displayedRecentSongs.isEmpty {
+            if displayedDetailSongs.isEmpty {
                 EmptyStateView(
-                    title: settings.text(recentSearchText.isEmpty ? .noRecentlyPlayed : .noMatchingSongs),
-                    systemImage: "clock"
+                    title: emptyTitle,
+                    systemImage: emptySystemImage,
+                    detail: detailSearchText.isEmpty && playlist != nil ? settings.text(.emptyPlaylistHint) : nil
                 )
             } else {
                 DetailedSongList(
-                    songs: displayedRecentSongs,
-                    columnPreferenceScope: .home,
+                    songs: displayedDetailSongs,
+                    columnPreferenceScope: playlist != nil ? .playlist : .home,
                     bottomContentInset: 112,
-                    selectedSongIDs: $recentSelectedSongIDs,
-                    sortOrder: recentSortOrderBinding
+                    playlistId: playlist?.id,
+                    selectedSongIDs: $detailSelectedSongIDs,
+                    sortOrder: detailSortOrderBinding
                 )
             }
         }
@@ -418,7 +487,7 @@ struct HomeView: View {
         )
         refreshDiscoverySections()
         rebuildDisplayedSongs()
-        rebuildDisplayedRecentSongs()
+        rebuildDisplayedDetailSongs()
     }
 
     private func refreshDiscoverySections() {
@@ -487,21 +556,47 @@ struct HomeView: View {
         selectedSongIDs.formIntersection(Set(displayedSongs.map(\.id)))
     }
 
-    private func rebuildDisplayedRecentSongs() {
-        let query = recentSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let songs = recentSongs.prefix(recentSongsDetailLimit).filter {
+    private func openSongListDetail(_ detail: SongListDetail) {
+        detailSearchText = ""
+        detailSortOrder = []
+        detailSelectedSongIDs = []
+        rebuildDisplayedDetailSongs(for: detail)
+        withAnimation(drillDownAnimation) {
+            selectedAlbum = nil
+            selectedArtist = nil
+            activeSongListDetail = detail
+        }
+    }
+
+    private func rebuildDisplayedDetailSongs(for detailOverride: SongListDetail? = nil) {
+        guard let detail = detailOverride ?? activeSongListDetail else {
+            displayedDetailSongs = []
+            detailSelectedSongIDs = []
+            return
+        }
+        let baseSongs: [Song]
+        switch detail {
+        case .recentSongs:
+            baseSongs = Array(recentSongs.prefix(recentSongsDetailLimit))
+        case .mostPlayed:
+            baseSongs = mostPlayedSongs
+        case .playlist(let id):
+            baseSongs = musicLibrary.playlists.first { $0.id == id }?.songs ?? []
+        }
+        let query = detailSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let songs = baseSongs.filter {
             query.isEmpty || $0.title.localizedCaseInsensitiveContains(query)
                 || $0.artist.localizedCaseInsensitiveContains(query)
                 || $0.album.localizedCaseInsensitiveContains(query)
                 || $0.displayGenre.localizedCaseInsensitiveContains(query)
         }
-        displayedRecentSongs = recentSortOrder.isEmpty ? songs : songs.sorted(using: recentSortOrder)
-        recentSelectedSongIDs.formIntersection(Set(displayedRecentSongs.map(\.id)))
+        displayedDetailSongs = detailSortOrder.isEmpty ? songs : songs.sorted(using: detailSortOrder)
+        detailSelectedSongIDs.formIntersection(Set(displayedDetailSongs.map(\.id)))
     }
 
     private func returnHome() {
         withAnimation(drillDownAnimation) {
-            showsRecentSongs = false
+            activeSongListDetail = nil
         }
     }
 }
