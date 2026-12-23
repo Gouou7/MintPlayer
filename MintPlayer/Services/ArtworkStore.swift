@@ -1,61 +1,13 @@
 import Foundation
 import AppKit
-import Combine
 import CryptoKit
 import ImageIO
+import Observation
 import UniformTypeIdentifiers
 
-// Every image decoder, encoder and backdrop renderer shares this serial queue.
-final class ArtworkWorkQueue {
-    static let shared = ArtworkWorkQueue()
-
-    private let queue: OperationQueue = {
-        let queue = OperationQueue()
-        queue.name = "MintPlayer.artwork"
-        queue.maxConcurrentOperationCount = 1
-        queue.qualityOfService = .utility
-        return queue
-    }()
-
-    func enqueue(priority: Operation.QueuePriority = .normal, _ work: @escaping @Sendable () -> Void) {
-        let operation = BlockOperation { autoreleasepool(invoking: work) }
-        operation.queuePriority = priority
-        operation.qualityOfService = priority == .veryLow ? .background : .utility
-        queue.addOperation(operation)
-    }
-
-    func perform<T>(priority: Operation.QueuePriority = .veryHigh, _ work: @escaping @Sendable () -> T) async -> T {
-        await withCheckedContinuation { continuation in
-            enqueue(priority: priority) { continuation.resume(returning: work()) }
-        }
-    }
-
-    // Only the existing background metadata scanner uses the synchronous bridge.
-    func performAndWait<T>(_ work: @escaping @Sendable () -> T) -> T {
-        precondition(!Thread.isMainThread)
-        let semaphore = DispatchSemaphore(value: 0)
-        let result = WorkResult<T>()
-        enqueue {
-            result.value = work()
-            semaphore.signal()
-        }
-        semaphore.wait()
-        return result.value!
-    }
-
-    // The semaphore publishes the sole writer's result before the waiting reader accesses it.
-    private final class WorkResult<Value>: @unchecked Sendable {
-        var value: Value?
-    }
-}
-
-final class ArtworkStore: ObservableObject {
-    static let shared = ArtworkStore()
-
-    @Published private(set) var contentRevision = 0
-
+// Every image decoder, encoder, and backdrop renderer shares this actor for serialized execution.
+actor ArtworkStorageActor {
     private let rootURL: URL?
-    private let stateLock = NSLock()
     private var libraryPaths = Set<String>()
     private var currentArtworkPath: String?
     private var activeWork = Set<UUID>()
@@ -63,66 +15,53 @@ final class ArtworkStore: ObservableObject {
     private var cleanupQueued = false
     private var needsCleanup = true
 
-    private init() {
-        rootURL = try? AppConfiguration.applicationSupportDirectory()
-            .appendingPathComponent("Artwork", isDirectory: true)
+    init(rootURL: URL?) {
+        self.rootURL = rootURL
+    }
+
+    func performImageWork<T: Sendable>(_ work: @Sendable () -> T) -> T {
+        autoreleasepool(invoking: work)
     }
 
     func beginLibraryWork() -> UUID {
         let id = UUID()
-        stateLock.lock()
         activeWork.insert(id)
-        stateLock.unlock()
         return id
     }
 
     func endLibraryWork(_ id: UUID) {
-        stateLock.lock()
         activeWork.remove(id)
         needsCleanup = true
-        stateLock.unlock()
     }
 
     func updateLibraryReferences(_ paths: Set<String>, allowCleanup: Bool) {
         let normalizedPaths = Set(paths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
-        stateLock.lock()
-        if libraryPaths != normalizedPaths || cleanupAllowed != allowCleanup { needsCleanup = true }
+        if libraryPaths != normalizedPaths || cleanupAllowed != allowCleanup {
+            needsCleanup = true
+        }
         libraryPaths = normalizedPaths
         cleanupAllowed = allowCleanup
-        stateLock.unlock()
     }
 
     func setCurrentArtworkPath(_ path: String?) {
         let normalizedPath = path.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
-        stateLock.lock()
-        guard currentArtworkPath != normalizedPath else {
-            stateLock.unlock()
-            return
-        }
+        guard currentArtworkPath != normalizedPath else { return }
         currentArtworkPath = normalizedPath
         needsCleanup = true
-        stateLock.unlock()
         scheduleCleanup()
     }
 
-    @MainActor
-    func refreshImages() {
-        contentRevision += 1
-    }
-
     func cacheEmbeddedArtwork(_ data: Data) throws -> String {
-        try ArtworkWorkQueue.shared.performAndWait {
-            Result { try self.writeArtwork(data) }
-        }.get()
+        try autoreleasepool { try writeArtwork(data) }
     }
 
-    func migrateLegacyArtwork(at path: String) async -> String? {
-        await ArtworkWorkQueue.shared.perform(priority: .veryLow) {
-            guard let rootURL = self.rootURL, self.isDirectory(rootURL),
-                  self.isLegacyArtworkPath(path), self.isRegularFile(URL(fileURLWithPath: path)) else { return nil }
+    func migrateLegacyArtwork(at path: String) -> String? {
+        autoreleasepool {
+            guard let rootURL, isDirectory(rootURL),
+                  isLegacyArtworkPath(path), isRegularFile(URL(fileURLWithPath: path)) else { return nil }
             do {
                 let data = try Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
-                return try self.writeArtwork(data)
+                return try writeArtwork(data)
             } catch {
                 print("Error migrating artwork: \(error)")
                 return nil
@@ -130,30 +69,27 @@ final class ArtworkStore: ObservableObject {
         }
     }
 
-    func isLegacyArtworkPath(_ path: String) -> Bool {
+    func scheduleCleanup() {
+        guard cleanupAllowed, activeWork.isEmpty, needsCleanup, !cleanupQueued else { return }
+        cleanupQueued = true
+        Task(priority: .background) { [weak self] in
+            await self?.runScheduledCleanup()
+        }
+    }
+
+    func collectUnusedArtwork() {
+        removeUnusedArtwork()
+    }
+
+    private func runScheduledCleanup() {
+        cleanupQueued = false
+        removeUnusedArtwork()
+    }
+
+    private func isLegacyArtworkPath(_ path: String) -> Bool {
         guard let rootURL else { return false }
         let url = URL(fileURLWithPath: path).standardizedFileURL
         return url.deletingLastPathComponent() == rootURL.standardizedFileURL && isLegacyFileName(url.lastPathComponent)
-    }
-
-    func scheduleCleanup() {
-        stateLock.lock()
-        guard cleanupAllowed, activeWork.isEmpty, needsCleanup, !cleanupQueued else {
-            stateLock.unlock()
-            return
-        }
-        cleanupQueued = true
-        stateLock.unlock()
-        ArtworkWorkQueue.shared.enqueue(priority: .veryLow) {
-            self.stateLock.lock()
-            self.cleanupQueued = false
-            self.stateLock.unlock()
-            self.removeUnusedArtwork()
-        }
-    }
-
-    func collectUnusedArtwork() async {
-        await ArtworkWorkQueue.shared.perform(priority: .veryLow) { self.removeUnusedArtwork() }
     }
 
     private func writeArtwork(_ data: Data) throws -> String {
@@ -241,13 +177,8 @@ final class ArtworkStore: ObservableObject {
     }
 
     private func removeUnusedArtwork() {
-        stateLock.lock()
-        guard cleanupAllowed, activeWork.isEmpty, needsCleanup else {
-            stateLock.unlock()
-            return
-        }
+        guard cleanupAllowed, activeWork.isEmpty, needsCleanup else { return }
         needsCleanup = false
-        stateLock.unlock()
         guard let rootURL, isDirectory(rootURL) else { return }
         let cacheURL = rootURL.appendingPathComponent("v2", isDirectory: true)
         let legacyFiles = (try? FileManager.default.contentsOfDirectory(at: rootURL, includingPropertiesForKeys: nil)) ?? []
@@ -256,15 +187,85 @@ final class ArtworkStore: ObservableObject {
         let candidates = legacyFiles.filter { isLegacyFileName($0.lastPathComponent) }
             + cacheFiles.filter { isCacheFileName($0.lastPathComponent) }
         for url in candidates {
-            stateLock.lock()
-            // Check live references under the same lock used to start scans and pin playback.
             let path = url.standardizedFileURL.path
-            if cleanupAllowed, activeWork.isEmpty, !libraryPaths.contains(path), currentArtworkPath != path,
-               isDirectory(rootURL), isDirectory(url.deletingLastPathComponent()), isRegularFile(url) {
-                do { try FileManager.default.removeItem(at: url) }
-                catch { print("Error removing unused artwork: \(error)") }
+            guard cleanupAllowed, activeWork.isEmpty, !libraryPaths.contains(path), currentArtworkPath != path,
+                  isDirectory(rootURL), isDirectory(url.deletingLastPathComponent()), isRegularFile(url) else {
+                continue
             }
-            stateLock.unlock()
+            do { try FileManager.default.removeItem(at: url) }
+            catch { print("Error removing unused artwork: \(error)") }
         }
+    }
+}
+
+@MainActor
+@Observable
+final class ArtworkStore {
+    static let shared = ArtworkStore()
+
+    private(set) var contentRevision = 0
+
+    @ObservationIgnored private let rootURL: URL?
+    @ObservationIgnored private let storage: ArtworkStorageActor
+
+    private init() {
+        let resolvedRoot = try? AppConfiguration.applicationSupportDirectory()
+            .appendingPathComponent("Artwork", isDirectory: true)
+        rootURL = resolvedRoot
+        storage = ArtworkStorageActor(rootURL: resolvedRoot)
+    }
+
+    func performImageWork<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await storage.performImageWork(work)
+    }
+
+    func beginLibraryWork() async -> UUID {
+        await storage.beginLibraryWork()
+    }
+
+    func endLibraryWork(_ id: UUID) async {
+        await storage.endLibraryWork(id)
+    }
+
+    func updateLibraryReferences(_ paths: Set<String>, allowCleanup: Bool) {
+        Task {
+            await storage.updateLibraryReferences(paths, allowCleanup: allowCleanup)
+        }
+    }
+
+    func setCurrentArtworkPath(_ path: String?) {
+        Task {
+            await storage.setCurrentArtworkPath(path)
+        }
+    }
+
+    func refreshImages() {
+        contentRevision += 1
+    }
+
+    func cacheEmbeddedArtwork(_ data: Data) async throws -> String {
+        try await storage.cacheEmbeddedArtwork(data)
+    }
+
+    func migrateLegacyArtwork(at path: String) async -> String? {
+        await storage.migrateLegacyArtwork(at: path)
+    }
+
+    func isLegacyArtworkPath(_ path: String) -> Bool {
+        guard let rootURL else { return false }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        guard url.deletingLastPathComponent() == rootURL.standardizedFileURL else { return false }
+        let stem = url.deletingPathExtension().lastPathComponent
+        return url.pathExtension == "jpg" && !stem.isEmpty && stem.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    func scheduleCleanup() {
+        Task {
+            await storage.scheduleCleanup()
+        }
+    }
+
+    func collectUnusedArtwork() async {
+        await storage.collectUnusedArtwork()
     }
 }

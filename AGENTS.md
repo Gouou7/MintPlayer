@@ -18,7 +18,7 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 | [docs/home-widgets.md](docs/home-widgets.md) | 首页小组件的网格尺寸、间隙、固定排列与卡片样式规范 |
 | `docs/images/` | README 截图与图片资源 |
 
-`MintPlayerApp` 用 `@StateObject` 创建共享状态，并通过 `@EnvironmentObject` 注入主窗口、歌词窗口和设置场景。`MusicLibrary` 扫描文件、汇总专辑和艺人，并通过 `LibraryPersistenceStore` 保存资料库状态。`AudioPlayer` 负责 `AVAudioPlayer`、队列、播放状态恢复、有效播放次数统计及系统媒体信息更新。SQLite 保存资料库记录；带命名空间的偏好设置保存设置和界面状态；Application Support 保存数据库和封面缓存。
+`MintPlayerApp` 在 `init()` 中创建并装配共享状态（`@State` + `@MainActor @Observable`），并通过 `@Environment` 注入主窗口、歌词窗口和设置场景。`MusicLibrary` 通过 `LibraryScanner` actor 扫描文件、在后台重建专辑和艺人索引，并通过 `LibraryPersistenceStore` 保存资料库状态；`ArtworkStore` 通过 `ArtworkStorageActor` 串行处理封面解码、编码与回收。`AudioPlayer` 负责 `AVAudioPlayer`、队列、播放状态恢复、有效播放次数统计及系统媒体信息更新。SQLite 保存资料库记录；带命名空间的偏好设置保存设置和界面状态；Application Support 保存数据库和封面缓存。
 
 ## 工作规则
 
@@ -27,7 +27,7 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 - 除非用户明确要求，否则不要运行构建或测试。
 - 除非用户明确批准破坏性变更或迁移，否则保持公开 API 和 SQLite 兼容性。
 - 除非用户明确要求，否则不要新增第三方依赖、包管理器、测试 target、脚本、Lint 工具或 CI 配置。现有 SwiftPM 依赖见 `MintPlayer.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved`，不要擅自增删或升级版本；首次构建需联网解析这些依赖。
-- 遵循现有 Swift 风格：四空格缩进、视图文件以主要类型命名、视图局部状态使用状态属性包装器、共享状态通过 `@EnvironmentObject` 传递。保持改动聚焦，仅为不明显的行为或平台限制添加注释。
+- 遵循现有 Swift 风格：四空格缩进、视图文件以主要类型命名、视图局部状态使用状态属性包装器、共享状态通过 `@Observable` 与 `@Environment` 传递（`SettingsManager` 的 `MintPlayerMCP` 辅助程序通过 `#if !MCP_HELPER` 排除 UI/Observation 依赖）。保持改动聚焦，仅为不明显的行为或平台限制添加注释。
 - 面向用户的文案，包括菜单、错误、标签和辅助功能描述，须在 `SettingsManager.swift` 的 `en` 与 `zh` 两张表中同时补齐。查找顺序为 `zh` → `en` → key，缺失 `zh` 条目会静默回退英文而不报错；改动后逐条核对两张表的 key 是否对应。
 
 ## 数据与播放约束
@@ -36,8 +36,8 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 
 - 资料库操作不得修改、移动或删除用户的音频文件。移除文件夹只删除应用内引用和内部索引记录。权限范围仅限本地音乐管理所需。
 - 重新扫描时保留歌曲 ID、喜欢状态、播放次数、屏蔽状态、来源及播放列表引用。将扫描结果与当前主线程快照合并，保留扫描期间的编辑。
-- 在串行后台扫描队列中提取元数据，并分批发布进度。枚举失败时保留该来源的旧索引；单个文件处理失败时保留该文件的记录。只有完整遍历后才能移除缺失曲目。保存前先校正播放列表条目。
-- 为每个来源使用扫描 token，移除来源后丢弃迟到的结果，并忽略重复的活动扫描。后台导入前先收集拖入的 URL；在主线程应用屏蔽歌曲及来源归属过滤。
+- 通过 `LibraryScanner` actor 与串行异步任务链在后台提取元数据，并分批发布进度。枚举失败时保留该来源的旧索引；单个文件处理失败时保留该文件的记录。只有完整遍历后才能移除缺失曲目。保存前先校正播放列表条目。
+- 为每个来源使用扫描 token，移除来源后丢弃迟到的结果，并忽略重复的活动扫描。拖入导入通过原生 `.dropDestination(for: URL.self)` 先收集 URL；在主线程应用屏蔽歌曲及来源归属过滤。
 - 在 schema 版本 3 上增量保留曲目编号、碟片编号和专辑艺人列：旧版本会破坏性地重置未知版本。检查 `PRAGMA table_info(songs)`，并在事务中补齐缺失列。拒绝不受支持的 schema；快照加载失败后禁止写入。绝不能通过删除表来处理版本不匹配。
 - 保留合辑的专辑艺人分组，以及按碟片/曲目顺序播放的行为，包括元数据缺失的情况。
 
@@ -64,20 +64,19 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 
 ### 资料库、搜索与窗口
 
-- 保留原生 `NavigationSplitView` 侧栏和 Liquid Glass 行为。居中的悬浮播放器栏必须拦截点击，不能让点击穿透到资料库。
+- 保留原生 `NavigationSplitView` 侧栏和 Liquid Glass 行为（使用系统原生选中高亮、`Section(isExpanded:)`、`.contextMenu` 和 `.dropDestination`，侧栏折叠状态通过 `@SceneStorage` 按窗口保存）。居中的悬浮播放器栏必须拦截点击，不能让点击穿透到资料库。
 - 歌曲列表使用 `NativeSongTableView`；保留单选、多选、排序、双击播放、右键菜单、行尾操作、列自定义和拖拽功能。
-- 专辑和艺人使用响应式网格；在最小窗口宽度下，每行至少显示四个主要项目。艺人导航可逐级进入艺人与专辑详情。匹配几何效果只应用于封面，不应用于文字、表格、卡片或页面容器。
-- 原生搜索框置于右上角工具栏，在专辑和艺人详情页隐藏。列表和详情搜索使用不同的绑定。
-- 在 `FloatingSearchField.swift` 中保留普通 `NSSearchField`；不要替换其 cell 或调整字段编辑器的内边距。忽略标记文本的输入法组合状态；编辑完成后，针对编辑当时捕获的绑定进行防抖；提交或结束编辑时确认输入；拆卸时取消待处理工作。不要用过期的 SwiftUI 状态覆盖正在编辑的内容。
-- 通过场景级 `defaultWindowPlacement` 恢复歌词和设置窗口的位置及大小。AppKit observer 仅用于保存后续变化；窗口出现后再恢复会导致可见的跳动。
+- 专辑、艺人和首页详情使用原生 `NavigationStack` 下钻；专辑和艺人使用响应式网格；在最小窗口宽度下，每行至少显示四个主要项目。
+- 各页面直接声明各自的 `.toolbar` 和原生 `.searchable(placement: .toolbar)`（通过 `.librarySearchable` + `.searchFocused` + `.task(id:)` 200ms 防抖），在详情页和内嵌歌词期间隐藏搜索框。列表和详情搜索使用不同的绑定。
+- 通过场景级 `defaultWindowPlacement` 恢复歌词和设置窗口的位置及大小。`WindowFrameObserver` 仅用于保存后续变化（歌词窗口同时设置 `.fullScreenPrimary`）；窗口出现后再恢复会导致可见的跳动。
 
 ### 歌词展示
 
-- 两种模式共用 `LyricsOverlayView`，并始终保持深色歌词界面。SwiftUI 负责内容与高亮；专门的 AppKit `NSScrollView` 桥接负责动画滚动偏移。缩小随播放节奏更新的范围，并控制逐行模糊的开销。
-- 封面和背景图片之间直接交叉淡入淡出。缺少封面时过渡到灰色占位图和灰色背景；不要显示空白帧或上一首歌曲的图片。
-- 内嵌歌词期间，资料库仍保持挂载，但禁用交互并从辅助功能树中隐藏，以保留侧栏、滚动、选择和导航状态。挂载状态与可见状态分开；先在屏幕外挂载一个固定尺寸的合成外壳，再对整个表面做动画；减少动态效果时改用透明度。避免子视图各自独立过渡。
+- 两种模式共用 `LyricsOverlayView`，并始终保持深色歌词界面。歌词滚动使用原生 `ScrollView` + `.scrollTargetLayout()` + `ScrollPosition` 与自定义时间曲线动画。歌词选项使用原生 SwiftUI `Menu` 和 `.fileImporter`。
+- 封面和背景图片之间直接交叉淡入淡出（使用 `withAnimation(_:completion:)` 清理过渡图）。缺少封面时过渡到灰色占位图和灰色背景；不要显示空白帧或上一首歌曲的图片。
+- 内嵌歌词期间，资料库仍保持挂载，但禁用交互并从辅助功能树中隐藏，以保留侧栏、滚动、选择和导航状态。内嵌歌词表面使用纯 SwiftUI `.compositingGroup()` 整面位移动画（减少动态效果时改用透明度）。
 - 在 `MainView` 中由所属的 `SidebarView` 有条件地移除侧栏切换按钮，使用 `.toolbar(removing: isLyricsMounted ? .sidebarToggle : nil)`。永久移除会破坏正常侧栏行为。页面工具栏项目必须遵守 `isPlayerOverlayPresented`。
-- 保留原生工具栏。专门的 `NSWindow` 桥接在内嵌全屏歌词期间临时调整标题栏属性并隐藏工具栏，让歌词表面覆盖顶边。在 AppKit 全屏切换通知到达时重新应用状态；退出、关闭或拆卸时恢复所有捕获的属性。全屏关闭操作由歌词界面自有控件完成。
+- 内嵌歌词使用原生工具栏修饰符（`.toolbar(removing:)`、`.toolbarBackgroundVisibility`、`.toolbarVisibility`）控制标题与工具栏显隐，仅保留精简的 `WindowFullScreenObserver` 监听 AppKit 全屏通知；全屏关闭操作使用系统 `.buttonStyle(.glass)` 圆形按钮。
 - 窗口模式的关闭操作放在工具栏尾部，在 `.automatic` 项目前添加 `ToolbarSpacer(.flexible)`。macOS 不支持 `.topBarTrailing`，语义位置也不能保证尾部对齐。
 
 ## MCP 服务

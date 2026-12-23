@@ -1,5 +1,5 @@
-import SwiftUI
 import AppKit
+import SwiftUI
 
 extension View {
     func dropToImport() -> some View {
@@ -8,32 +8,20 @@ extension View {
 }
 
 private struct ImportDropModifier: ViewModifier {
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    
+    @Environment(MusicLibrary.self) private var musicLibrary
+
     func body(content: Content) -> some View {
         content
-            .onDrop(of: [.fileURL], isTargeted: nil) { providers -> Bool in
-                let group = DispatchGroup()
-                var urls: [URL] = []
-                for provider in providers {
-                    group.enter()
-                    _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                        DispatchQueue.main.async {
-                            if let url { urls.append(url) }
-                            group.leave()
-                        }
-                    }
-                }
-                group.notify(queue: .main) {
-                    musicLibrary.importMusic(from: urls)
-                }
-
+            .dropDestination(for: URL.self) { urls, _ in
+                guard !urls.isEmpty else { return false }
+                musicLibrary.importMusic(from: urls)
                 return true
             }
     }
 }
 
 enum MusicFolderImporter {
+    @MainActor
     static func present(for musicLibrary: MusicLibrary) {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -42,8 +30,10 @@ enum MusicFolderImporter {
         panel.prompt = L10n.current(.add)
         panel.begin { response in
             guard response == .OK else { return }
-            for url in panel.urls {
-                musicLibrary.addLibrarySource(name: url.lastPathComponent, path: url.path)
+            Task { @MainActor in
+                for url in panel.urls {
+                    musicLibrary.addLibrarySource(name: url.lastPathComponent, path: url.path)
+                }
             }
         }
     }

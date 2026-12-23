@@ -1,53 +1,43 @@
 import Foundation
 import AVFoundation
-import Combine
+import Observation
 
-final class PlaybackProgress: ObservableObject {
-    @Published fileprivate(set) var time: TimeInterval = 0
-}
-
-class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
-    @Published var currentSong: Song? {
+@MainActor
+@Observable
+class AudioPlayer: NSObject, AVAudioPlayerDelegate {
+    var currentSong: Song? {
         didSet { ArtworkStore.shared.setCurrentArtworkPath(currentSong?.coverPath) }
     }
-    @Published var volume: Float = 0.7
-    @Published var isPlaying: Bool = false
-    @Published var duration: TimeInterval = 0
-    @Published var playbackError: String?
-    @Published var isShuffleEnabled = false
-    @Published var isRepeatEnabled = false
-    @Published private(set) var queue: [Song] = []
-    @Published private(set) var history: [Song] = []
-    @Published private(set) var canUndoClearQueue = false
-    let progress = PlaybackProgress()
-    private(set) var currentTime: TimeInterval {
-        get { progress.time }
-        set {
-            if newValue != progress.time {
-                progress.time = newValue
-            }
-        }
-    }
+    var volume: Float = 0.7
+    var isPlaying: Bool = false
+    var duration: TimeInterval = 0
+    var playbackError: String?
+    var isShuffleEnabled = false
+    var isRepeatEnabled = false
+    private(set) var queue: [Song] = []
+    private(set) var history: [Song] = []
+    private(set) var canUndoClearQueue = false
+    private(set) var currentTime: TimeInterval = 0
 
-    private var clearedQueue: (queue: [Song], source: [Song], currentID: Song.ID?)?
+    @ObservationIgnored private var clearedQueue: (queue: [Song], source: [Song], currentID: Song.ID?)?
 
-    private var audioPlayer: AVAudioPlayer?
-    private var playbackTimer: Timer?
-    private var currentIndex: Int?
-    private var sourceQueue: [Song] = []
-    private let volumeDefaultsKey = AppConfiguration.userDefaultsKey("player.volume")
-    private let playbackSessionDefaultsKey = AppConfiguration.userDefaultsKey("player.session")
-    private let playbackTimerInterval: TimeInterval = 0.2
-    private let volumeSliderExponent: Float = 2
-    private let playbackFadeDuration: TimeInterval = 0.22
-    private let nowPlayingService = NowPlayingService()
-    private var lastNowPlayingElapsedUpdate: TimeInterval = 0
-    private var lastSessionElapsedUpdate: TimeInterval = 0
-    private var pendingStartTime: TimeInterval?
-    private var playbackCountingSession: PlaybackCountingSession?
-    private var pendingPauseWorkItem: DispatchWorkItem?
+    @ObservationIgnored private var audioPlayer: AVAudioPlayer?
+    @ObservationIgnored private var playbackTimer: Timer?
+    @ObservationIgnored private var currentIndex: Int?
+    @ObservationIgnored private var sourceQueue: [Song] = []
+    @ObservationIgnored private let volumeDefaultsKey = AppConfiguration.userDefaultsKey("player.volume")
+    @ObservationIgnored private let playbackSessionDefaultsKey = AppConfiguration.userDefaultsKey("player.session")
+    @ObservationIgnored private let playbackTimerInterval: TimeInterval = 0.2
+    @ObservationIgnored private let volumeSliderExponent: Float = 2
+    @ObservationIgnored private let playbackFadeDuration: TimeInterval = 0.22
+    @ObservationIgnored private let nowPlayingService = NowPlayingService()
+    @ObservationIgnored private var lastNowPlayingElapsedUpdate: TimeInterval = 0
+    @ObservationIgnored private var lastSessionElapsedUpdate: TimeInterval = 0
+    @ObservationIgnored private var pendingStartTime: TimeInterval?
+    @ObservationIgnored private var playbackCountingSession: PlaybackCountingSession?
+    @ObservationIgnored private var pendingPauseTask: Task<Void, Never>?
 
-    var onPlaybackCounted: ((Song.ID) -> Void)?
+    @ObservationIgnored var onPlaybackCounted: ((Song.ID) -> Void)?
 
     var volumeSliderValue: Float {
         guard volume > 0 else { return 0 }
@@ -570,24 +560,29 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func startPlaybackTimer() {
         playbackTimer?.invalidate()
         playbackTimer = Timer.scheduledTimer(withTimeInterval: playbackTimerInterval, repeats: true) { [weak self] _ in
-            guard let self = self, let player = self.audioPlayer else { return }
-            self.currentTime = player.currentTime
+            Task { @MainActor [weak self] in
+                guard let self, let player = self.audioPlayer else { return }
+                let updatedTime = player.currentTime
+                if self.currentTime != updatedTime {
+                    self.currentTime = updatedTime
+                }
 
-            if abs(self.currentTime - self.lastNowPlayingElapsedUpdate) >= 1 {
-                self.updateNowPlayingPlaybackState()
+                if abs(self.currentTime - self.lastNowPlayingElapsedUpdate) >= 1 {
+                    self.updateNowPlayingPlaybackState()
+                }
+
+                if abs(self.currentTime - self.lastSessionElapsedUpdate) >= 5 {
+                    self.savePlaybackSession()
+                    self.lastSessionElapsedUpdate = self.currentTime
+                }
+
+                self.updatePlaybackCounting()
             }
-
-            if abs(self.currentTime - self.lastSessionElapsedUpdate) >= 5 {
-                self.savePlaybackSession()
-                self.lastSessionElapsedUpdate = self.currentTime
-            }
-
-            self.updatePlaybackCounting()
         }
     }
 
-    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        DispatchQueue.main.async { [weak self] in
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor [weak self] in
             guard let self, self.audioPlayer === player else { return }
             guard flag else {
                 self.reportPlaybackFailure()
@@ -598,8 +593,8 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
-    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
-        DispatchQueue.main.async { [weak self] in
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        Task { @MainActor [weak self] in
             guard let self, self.audioPlayer === player else { return }
             self.reportPlaybackFailure()
         }
@@ -779,21 +774,21 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func fadeOutAndPause() {
         guard let player = audioPlayer else { return }
 
+        cancelPendingPause()
         player.setVolume(0, fadeDuration: playbackFadeDuration)
-
-        let pauseWorkItem = DispatchWorkItem { [weak self, weak player] in
-            guard let self, let player, self.audioPlayer === player, !self.isPlaying else { return }
+        let delay = playbackFadeDuration
+        pendingPauseTask = Task { [weak self, weak player] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, let player, self.audioPlayer === player, !self.isPlaying else { return }
             player.pause()
             player.volume = self.volume
+            self.pendingPauseTask = nil
         }
-
-        pendingPauseWorkItem = pauseWorkItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + playbackFadeDuration, execute: pauseWorkItem)
     }
 
     private func cancelPendingPause() {
-        pendingPauseWorkItem?.cancel()
-        pendingPauseWorkItem = nil
+        pendingPauseTask?.cancel()
+        pendingPauseTask = nil
     }
 
     private func updatePlaybackCounting() {
@@ -820,34 +815,35 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
         nowPlayingService.configureRemoteCommands(
             play: { [weak self] in
                 guard let self, self.currentSong != nil else { return false }
-                DispatchQueue.main.async { self.resume() }
+                Task { @MainActor [weak self] in self?.resume() }
                 return true
             },
             pause: { [weak self] in
                 guard let self, self.currentSong != nil else { return false }
-                DispatchQueue.main.async { self.pause() }
+                Task { @MainActor [weak self] in self?.pause() }
                 return true
             },
             togglePlayPause: { [weak self] in
                 guard let self, self.currentSong != nil else { return false }
-                DispatchQueue.main.async {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
                     self.isPlaying ? self.pause() : self.resume()
                 }
                 return true
             },
             nextTrack: { [weak self] in
                 guard let self, self.hasNextTrack else { return false }
-                DispatchQueue.main.async { self.next() }
+                Task { @MainActor [weak self] in self?.next() }
                 return true
             },
             previousTrack: { [weak self] in
                 guard let self, self.hasPreviousTrack else { return false }
-                DispatchQueue.main.async { self.previous() }
+                Task { @MainActor [weak self] in self?.previous() }
                 return true
             },
             seek: { [weak self] position in
                 guard let self, self.currentSong != nil else { return false }
-                DispatchQueue.main.async { self.seek(to: position) }
+                Task { @MainActor [weak self] in self?.seek(to: position) }
                 return true
             }
         )
@@ -947,7 +943,7 @@ class AudioPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     // 清理资源
-    deinit {
+    isolated deinit {
         cancelPendingPause()
         updatePlaybackCounting()
         savePlaybackSession()

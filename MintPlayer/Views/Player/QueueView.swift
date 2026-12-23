@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct QueueView: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(SettingsManager.self) private var settings
     @Binding var isVisible: Bool
     @State private var selectedSongIDs = Set<Song.ID>()
 
@@ -15,13 +15,13 @@ struct QueueView: View {
             header
 
             if isQueueTimelineEmpty {
-                EmptyStateView(title: settings.text(.queueEmpty), systemImage: "list.bullet.rectangle")
+                ContentUnavailableView(settings.text(.queueEmpty), systemImage: "list.bullet.rectangle")
             } else {
                 ScrollViewReader { proxy in
                     List(selection: $selectedSongIDs) {
                         if !historySongs.isEmpty {
                             Section(settings.text(.history)) {
-                                ForEach(Array(historySongs.enumerated()), id: \.offset) { index, song in
+                                ForEach(historySongs.enumerated(), id: \.offset) { index, song in
                                     queueRow(song: song, isCurrent: false) {
                                         audioPlayer.replayHistorySong(song)
                                     }
@@ -97,7 +97,7 @@ struct QueueView: View {
     private func scrollToCurrentSong(with proxy: ScrollViewProxy) {
         guard audioPlayer.currentSong != nil else { return }
 
-        DispatchQueue.main.async {
+        Task { @MainActor in
             withAnimation(.easeOut(duration: 0.18)) {
                 proxy.scrollTo(currentSongScrollID, anchor: UnitPoint(x: 0.5, y: 0.34))
             }

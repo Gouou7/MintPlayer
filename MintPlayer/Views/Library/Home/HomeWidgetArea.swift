@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct HomeWidgetArea: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
     let sideInset: CGFloat
@@ -172,9 +172,9 @@ private enum HomeQuickActionKind {
 }
 
 private struct HomeQuickActionWidget: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
 
     let kind: HomeQuickActionKind
 
@@ -235,9 +235,9 @@ private struct HomeQuickActionWidget: View {
 }
 
 private struct HomeListeningWidget: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var pausedTime: TimeInterval = 0
     @State private var showsLyrics = false
@@ -371,14 +371,14 @@ private struct HomeListeningWidget: View {
                 }
             }
         }
-        .onReceive(audioPlayer.progress.$time) { time in
+        .onChange(of: audioPlayer.currentTime) { _, time in
             if !audioPlayer.isPlaying {
                 pausedTime = time
             }
         }
         .onChange(of: audioPlayer.isPlaying) { _, isPlaying in
             if !isPlaying {
-                pausedTime = audioPlayer.progress.time
+                pausedTime = audioPlayer.currentTime
             }
         }
     }

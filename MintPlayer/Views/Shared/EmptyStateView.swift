@@ -1,37 +1,7 @@
 import SwiftUI
 
-struct EmptyStateView: View {
-    let title: String
-    let systemImage: String
-    var detail: String?
-    var actionTitle: String?
-    var action: (() -> Void)?
-    
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: systemImage)
-                .font(.system(size: 58, weight: .semibold))
-                .foregroundStyle(.secondary)
-            
-            Text(title)
-                .font(.headline)
-            
-            if let detail {
-                Text(detail)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .buttonStyle(.borderedProminent)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
 struct OperationErrorView: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     let message: String
     let retry: () -> Void
     let dismiss: () -> Void
@@ -57,7 +27,7 @@ struct OperationErrorView: View {
 }
 
 struct PlaybackErrorView: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
+    @Environment(AudioPlayer.self) private var audioPlayer
 
     var body: some View {
         if let message = audioPlayer.playbackError {
@@ -69,8 +39,8 @@ struct PlaybackErrorView: View {
 }
 
 struct LibraryActivityView: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
 
     private var hasBanner: Bool {
         musicLibrary.lastScanError != nil || audioPlayer.playbackError != nil

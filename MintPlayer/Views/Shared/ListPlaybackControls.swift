@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ListPlaybackControls: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
 
     let songs: [Song]
     let playAction: () -> Void

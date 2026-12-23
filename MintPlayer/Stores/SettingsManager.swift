@@ -1,30 +1,73 @@
 import Foundation
 #if !MCP_HELPER
+import Observation
 import SwiftUI
 
-class SettingsManager: ObservableObject {
-    @Published var theme: ThemeMode = .dark
-    @Published var language: AppLanguage = .system
-    @Published var lyricsPresentationMode: LyricsPresentationMode = .embedded
-    @Published var lyricsBlurEnabled = true
-    @Published private(set) var mcpEnabled = false
-    @Published private(set) var mcpRequiresToken = true
-    @Published private(set) var lyricsFilePaths: [String: String] = [:]
-    @Published private(set) var lyricsTimingOffsets: [String: Double] = [:]
-    @Published private(set) var lyricsEncodings: [String: String] = [:]
-    private let lyricsFilesKey = AppConfiguration.userDefaultsKey("settings.lyrics.files")
-    private let lyricsEncodingsKey = AppConfiguration.userDefaultsKey("settings.lyrics.encodings")
-    private let lyricsOffsetsKey = AppConfiguration.userDefaultsKey("settings.lyrics.offsets")
+@MainActor
+@Observable
+final class SettingsManager {
+    var theme: ThemeMode = .dark {
+        didSet {
+            guard !isLoading, theme != oldValue else { return }
+            saveSettings()
+        }
+    }
+    var language: AppLanguage = .system {
+        didSet {
+            guard !isLoading, language != oldValue else { return }
+            saveSettings()
+            syncSystemPreferredLanguages()
+            onLanguageChanged?(language.resolved)
+        }
+    }
+    var lyricsPresentationMode: LyricsPresentationMode = .embedded {
+        didSet {
+            guard !isLoading, lyricsPresentationMode != oldValue else { return }
+            saveSettings()
+        }
+    }
+    var lyricsBlurEnabled = true {
+        didSet {
+            guard !isLoading, lyricsBlurEnabled != oldValue else { return }
+            saveSettings()
+        }
+    }
+    var mcpEnabled = false {
+        didSet {
+            guard !isLoading, mcpEnabled != oldValue else { return }
+            userDefaults.set(mcpEnabled, forKey: AppConfiguration.mcpEnabledKey)
+            onMCPSettingsChanged?(mcpEnabled, mcpRequiresToken)
+        }
+    }
+    var mcpRequiresToken = true {
+        didSet {
+            guard !isLoading, mcpRequiresToken != oldValue else { return }
+            userDefaults.set(mcpRequiresToken, forKey: mcpRequiresTokenKey)
+            onMCPSettingsChanged?(mcpEnabled, mcpRequiresToken)
+        }
+    }
+    private(set) var lyricsFilePaths: [String: String] = [:]
+    private(set) var lyricsTimingOffsets: [String: Double] = [:]
+    private(set) var lyricsEncodings: [String: String] = [:]
 
-    private let userDefaults = AppConfiguration.sharedUserDefaults
-    private let themeKey = AppConfiguration.userDefaultsKey("settings.theme")
-    private let languageKey = AppConfiguration.userDefaultsKey("settings.language")
-    private let lyricsPresentationModeKey = AppConfiguration.userDefaultsKey("settings.lyrics.presentationMode")
-    private let lyricsBlurEnabledKey = AppConfiguration.userDefaultsKey("settings.lyrics.blurEnabled")
-    private let mcpRequiresTokenKey = AppConfiguration.userDefaultsKey("settings.mcp.requiresToken")
+    @ObservationIgnored var onLanguageChanged: ((AppLanguage) -> Void)?
+    @ObservationIgnored var onMCPSettingsChanged: ((Bool, Bool) -> Void)?
+
+    @ObservationIgnored private var isLoading = true
+    @ObservationIgnored private let lyricsFilesKey = AppConfiguration.userDefaultsKey("settings.lyrics.files")
+    @ObservationIgnored private let lyricsEncodingsKey = AppConfiguration.userDefaultsKey("settings.lyrics.encodings")
+    @ObservationIgnored private let lyricsOffsetsKey = AppConfiguration.userDefaultsKey("settings.lyrics.offsets")
+
+    @ObservationIgnored private let userDefaults = AppConfiguration.sharedUserDefaults
+    @ObservationIgnored private let themeKey = AppConfiguration.userDefaultsKey("settings.theme")
+    @ObservationIgnored private let languageKey = AppConfiguration.userDefaultsKey("settings.language")
+    @ObservationIgnored private let lyricsPresentationModeKey = AppConfiguration.userDefaultsKey("settings.lyrics.presentationMode")
+    @ObservationIgnored private let lyricsBlurEnabledKey = AppConfiguration.userDefaultsKey("settings.lyrics.blurEnabled")
+    @ObservationIgnored private let mcpRequiresTokenKey = AppConfiguration.userDefaultsKey("settings.mcp.requiresToken")
 
     init() {
         loadSettings()
+        isLoading = false
     }
 
     // 加载设置
@@ -63,13 +106,10 @@ class SettingsManager: ObservableObject {
     // 更新主题
     func updateTheme(_ newTheme: ThemeMode) {
         theme = newTheme
-        saveSettings()
     }
 
     func updateLanguage(_ newLanguage: AppLanguage) {
         language = newLanguage
-        saveSettings()
-        syncSystemPreferredLanguages()
     }
 
     private func syncSystemPreferredLanguages() {
@@ -85,22 +125,18 @@ class SettingsManager: ObservableObject {
 
     func updateLyricsPresentationMode(_ newMode: LyricsPresentationMode) {
         lyricsPresentationMode = newMode
-        saveSettings()
     }
 
     func updateLyricsBlurEnabled(_ isEnabled: Bool) {
         lyricsBlurEnabled = isEnabled
-        saveSettings()
     }
 
     func updateMCPEnabled(_ enabled: Bool) {
         mcpEnabled = enabled
-        userDefaults.set(enabled, forKey: AppConfiguration.mcpEnabledKey)
     }
 
     func updateMCPRequiresToken(_ requiresToken: Bool) {
         mcpRequiresToken = requiresToken
-        userDefaults.set(requiresToken, forKey: mcpRequiresTokenKey)
     }
 
     func lyricsEncoding(for song: Song) -> LyricsTextEncoding {

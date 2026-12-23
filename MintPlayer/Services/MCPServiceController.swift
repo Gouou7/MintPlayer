@@ -1,6 +1,6 @@
 import Foundation
-import Combine
 import MCP
+import Observation
 
 enum MCPServiceStatus: Equatable {
     case off
@@ -10,23 +10,24 @@ enum MCPServiceStatus: Equatable {
 }
 
 @MainActor
-final class MCPServiceController: ObservableObject {
-    @Published private(set) var status: MCPServiceStatus = .off
-    @Published private(set) var operationError: String?
-    private var audioPlayer: AudioPlayer?
-    private var musicLibrary: MusicLibrary?
-    private var server: MCPIPCServer?
-    private var transition: Task<Void, Never>?
-    private var generation = 0
-    private var enabled = false
-    private var requiresToken = true
+@Observable
+final class MCPServiceController {
+    private(set) var status: MCPServiceStatus = .off
+    private(set) var operationError: String?
+    @ObservationIgnored private var audioPlayer: AudioPlayer?
+    @ObservationIgnored private var musicLibrary: MusicLibrary?
+    @ObservationIgnored private var server: MCPIPCServer?
+    @ObservationIgnored private var transition: Task<Void, Never>?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var enabled = false
+    @ObservationIgnored private var requiresToken = true
 
     var command: String {
         Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS")
             .appendingPathComponent(AppConfiguration.mcpHelperName).path
     }
 
-    private var settings: SettingsManager?
+    @ObservationIgnored private var settings: SettingsManager?
 
     func configure(audioPlayer: AudioPlayer, musicLibrary: MusicLibrary, settings: SettingsManager) {
         self.audioPlayer = audioPlayer

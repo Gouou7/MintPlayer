@@ -11,8 +11,8 @@ struct LyricsOverlayView: View {
     var extendsBackgroundIntoSafeArea = true
     let onClose: () -> Void
 
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
 
     @State private var lyricsState: LyricsLoadState = .loading
@@ -20,6 +20,7 @@ struct LyricsOverlayView: View {
     @State private var lyricsReloadGeneration = 0
     @State private var previousButtonWiggleID = 0
     @State private var nextButtonWiggleID = 0
+    @State private var isLyricsFileImporterPresented = false
 
     private let artworkMaxSize: CGFloat = 400
     private let lyricsColumnWidth: CGFloat = 780
@@ -55,6 +56,15 @@ struct LyricsOverlayView: View {
             loadedLyricsSource = source
         }
         .overlay(alignment: .top) { PlaybackErrorView().padding().frame(maxWidth: 760) }
+        .fileImporter(
+            isPresented: $isLyricsFileImporterPresented,
+            allowedContentTypes: [UTType(filenameExtension: "lrc") ?? .plainText, .plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            settings.updateLyricsFile(url, for: song)
+            lyricsReloadGeneration += 1
+        }
         .onExitCommand {
             onClose()
         }
@@ -150,48 +160,60 @@ struct LyricsOverlayView: View {
 
     private var lyricsOptions: some View {
         let timingOffset = settings.lyricsTimingOffset(for: song)
-
-        return NativeLyricsOptionsMenu(
-            title: settings.text(.lyricsOptions),
-            chooseLyricsFileTitle: settings.text(.chooseLyricsFile),
-            reloadLyricsTitle: settings.text(.lyricsReload),
-            useMatchingLyricsTitle: settings.text(.useMatchingLyrics),
-            showsUseMatchingLyrics: settings.lyricsFileURL(for: song) != nil,
-            encodingTitle: settings.text(.lyricsEncoding),
-            encodingOptions: LyricsTextEncoding.allCases.map {
-                NativeLyricsOptionsMenu.EncodingOption(encoding: $0, title: settings.text($0.titleKey))
-            },
-            selectedEncoding: settings.lyricsEncoding(for: song),
-            timingValue: settings.text(.lyricsTimingValue, timingOffset),
-            earlierTitle: settings.text(.lyricsEarlier),
-            laterTitle: settings.text(.lyricsLater),
-            resetTitle: settings.text(.resetLyricsTiming),
-            canAdjustEarlier: timingOffset > -60,
-            canAdjustLater: timingOffset < 60,
-            canReset: timingOffset != 0,
-            onChooseLyricsFile: chooseLyricsFile,
-            onReloadLyrics: { lyricsReloadGeneration += 1 },
-            onUseMatchingLyrics: { settings.updateLyricsFile(nil, for: song) },
-            onSelectEncoding: { settings.updateLyricsEncoding($0, for: song) },
-            onAdjustEarlier: { settings.updateLyricsTimingOffset(timingOffset - 0.5, for: song) },
-            onAdjustLater: { settings.updateLyricsTimingOffset(timingOffset + 0.5, for: song) },
-            onReset: { settings.updateLyricsTimingOffset(0, for: song) }
+        let encodingBinding = Binding<LyricsTextEncoding>(
+            get: { settings.lyricsEncoding(for: song) },
+            set: { settings.updateLyricsEncoding($0, for: song) }
         )
-        .fixedSize()
-    }
 
-    private func chooseLyricsFile() {
-        let selectedSong = song
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [UTType(filenameExtension: "lrc") ?? .plainText, .plainText]
-        panel.prompt = settings.text(.choose)
-        panel.begin { response in
-            guard response == .OK, let url = panel.url else { return }
-            settings.updateLyricsFile(url, for: selectedSong)
-            lyricsReloadGeneration += 1
+        return Menu {
+            Button(settings.text(.chooseLyricsFile), systemImage: "folder") {
+                isLyricsFileImporterPresented = true
+            }
+            Button(settings.text(.lyricsReload), systemImage: "arrow.clockwise") {
+                lyricsReloadGeneration += 1
+            }
+            if settings.lyricsFileURL(for: song) != nil {
+                Button(settings.text(.useMatchingLyrics), systemImage: "doc.text") {
+                    settings.updateLyricsFile(nil, for: song)
+                }
+            }
+
+            Menu(settings.text(.lyricsEncoding), systemImage: "textformat") {
+                Picker(settings.text(.lyricsEncoding), selection: encodingBinding) {
+                    ForEach(LyricsTextEncoding.allCases, id: \.self) { encoding in
+                        Text(settings.text(encoding.titleKey))
+                            .tag(encoding)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+
+            Divider()
+
+            Button(settings.text(.lyricsEarlier), systemImage: "arrow.left") {
+                settings.updateLyricsTimingOffset(timingOffset - 0.5, for: song)
+            }
+            .disabled(timingOffset <= -60)
+
+            Button(settings.text(.lyricsLater), systemImage: "arrow.right") {
+                settings.updateLyricsTimingOffset(timingOffset + 0.5, for: song)
+            }
+            .disabled(timingOffset >= 60)
+
+            Button(settings.text(.resetLyricsTiming), systemImage: "arrow.counterclockwise") {
+                settings.updateLyricsTimingOffset(0, for: song)
+            }
+            .disabled(timingOffset == 0)
+
+            Text(settings.text(.lyricsTimingValue, timingOffset))
+        } label: {
+            Label(settings.text(.lyricsOptions), systemImage: "text.badge.gearshape")
+                .font(.system(size: NSFont.systemFontSize, weight: .semibold))
         }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .fixedSize()
     }
 
     private var playbackControls: some View {
@@ -280,7 +302,7 @@ struct LyricsOverlayView: View {
             ProgressView(settings.text(.lyricsLoading))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .synced(let lines):
-            LyricsPlaybackFollower(lines: lines, progress: audioPlayer.progress) { activeLineIndex in
+            LyricsPlaybackFollower(lines: lines, player: audioPlayer) { activeLineIndex in
                 SyncedLyricsView(lines: lines, activeLineIndex: activeLineIndex) { time in
                     guard audioPlayer.currentSong?.id == song.id else { return }
                     audioPlayer.seek(to: time)
@@ -298,231 +320,6 @@ struct LyricsOverlayView: View {
                 title: settings.text(.lyricsUnavailable),
                 detail: message
             )
-        }
-    }
-}
-
-private struct NativeLyricsOptionsMenu: NSViewRepresentable {
-    struct EncodingOption {
-        let encoding: LyricsTextEncoding
-        let title: String
-    }
-
-    let title: String
-    let chooseLyricsFileTitle: String
-    let reloadLyricsTitle: String
-    let useMatchingLyricsTitle: String
-    let showsUseMatchingLyrics: Bool
-    let encodingTitle: String
-    let encodingOptions: [EncodingOption]
-    let selectedEncoding: LyricsTextEncoding
-    let timingValue: String
-    let earlierTitle: String
-    let laterTitle: String
-    let resetTitle: String
-    let canAdjustEarlier: Bool
-    let canAdjustLater: Bool
-    let canReset: Bool
-    let onChooseLyricsFile: () -> Void
-    let onReloadLyrics: () -> Void
-    let onUseMatchingLyrics: () -> Void
-    let onSelectEncoding: (LyricsTextEncoding) -> Void
-    let onAdjustEarlier: () -> Void
-    let onAdjustLater: () -> Void
-    let onReset: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeNSView(context: Context) -> NSPopUpButton {
-        let button = NSPopUpButton(frame: .zero, pullsDown: true)
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        // Native pull-down buttons reserve the first, hidden item for their label.
-        menu.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
-        menu.delegate = context.coordinator
-        button.menu = menu
-        button.isBordered = false
-        button.controlSize = .regular
-        button.imagePosition = .imageLeading
-        button.preferredEdge = .minY
-        button.autoenablesItems = false
-        button.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
-        button.setContentHuggingPriority(.required, for: .horizontal)
-        return button
-    }
-
-    func updateNSView(_ button: NSPopUpButton, context: Context) {
-        context.coordinator.configuration = self
-        button.title = title
-        button.image = symbolImage(named: "text.badge.gearshape", description: title)
-        button.setAccessibilityLabel(title)
-        button.invalidateIntrinsicContentSize()
-    }
-
-    private func populateMenu(_ menu: NSMenu, coordinator: Coordinator) {
-        // Keep the button's title item alive while refreshing the actionable items.
-        while menu.numberOfItems > 1 {
-            menu.removeItem(at: 1)
-        }
-        menu.addItem(actionItem(
-            chooseLyricsFileTitle,
-            systemImage: "folder",
-            action: #selector(Coordinator.chooseLyricsFile),
-            target: coordinator
-        ))
-        menu.addItem(actionItem(
-            reloadLyricsTitle,
-            systemImage: "arrow.clockwise",
-            action: #selector(Coordinator.reloadLyrics),
-            target: coordinator
-        ))
-
-        if showsUseMatchingLyrics {
-            menu.addItem(actionItem(
-                useMatchingLyricsTitle,
-                systemImage: "doc.text",
-                action: #selector(Coordinator.useMatchingLyrics),
-                target: coordinator
-            ))
-        }
-
-        let encodingItem = NSMenuItem(title: encodingTitle, action: nil, keyEquivalent: "")
-        configureMenuImage(encodingItem, systemImage: "textformat")
-        let encodingMenu = NSMenu()
-        encodingMenu.autoenablesItems = false
-        for option in encodingOptions {
-            let item = NSMenuItem(
-                title: option.title,
-                action: #selector(Coordinator.selectEncoding(_:)),
-                keyEquivalent: ""
-            )
-            item.target = coordinator
-            item.representedObject = option.encoding.rawValue
-            item.state = option.encoding == selectedEncoding ? .on : .off
-            encodingMenu.addItem(item)
-        }
-        menu.setSubmenu(encodingMenu, for: encodingItem)
-        menu.addItem(encodingItem)
-
-        menu.addItem(.separator())
-
-        menu.addItem(actionItem(
-            earlierTitle,
-            systemImage: "arrow.left",
-            action: #selector(Coordinator.adjustEarlier),
-            target: coordinator,
-            isEnabled: canAdjustEarlier
-        ))
-        menu.addItem(actionItem(
-            laterTitle,
-            systemImage: "arrow.right",
-            action: #selector(Coordinator.adjustLater),
-            target: coordinator,
-            isEnabled: canAdjustLater
-        ))
-        menu.addItem(actionItem(
-            resetTitle,
-            systemImage: "arrow.counterclockwise",
-            action: #selector(Coordinator.resetTiming),
-            target: coordinator,
-            isEnabled: canReset
-        ))
-
-        let timingStatus = NSMenuItem(title: timingValue, action: nil, keyEquivalent: "")
-        timingStatus.isEnabled = false
-        timingStatus.attributedTitle = NSAttributedString(
-            string: timingValue,
-            attributes: [.font: NSFont.menuFont(ofSize: NSFont.smallSystemFontSize)]
-        )
-        menu.addItem(timingStatus)
-    }
-
-    private func actionItem(
-        _ title: String,
-        systemImage: String,
-        action: Selector,
-        target: AnyObject,
-        isEnabled: Bool = true
-    ) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.target = target
-        item.isEnabled = isEnabled
-        configureMenuImage(item, systemImage: systemImage)
-        return item
-    }
-
-    private func configureMenuImage(_ item: NSMenuItem, systemImage: String) {
-        item.image = symbolImage(named: systemImage, description: item.title)
-        if #available(macOS 27.0, *) {
-            // Invoke the public property through KVC so the project also builds with the macOS 26 SDK.
-            item.setValue(1, forKey: "preferredImageVisibility")
-        }
-    }
-
-    private func symbolImage(named name: String, description: String) -> NSImage? {
-        let image = NSImage(systemSymbolName: name, accessibilityDescription: description)
-        image?.isTemplate = true
-        return image
-    }
-
-    final class Coordinator: NSObject, NSMenuDelegate {
-        var configuration: NativeLyricsOptionsMenu?
-
-        private var onChooseLyricsFile: () -> Void = {}
-        private var onReloadLyrics: () -> Void = {}
-        private var onUseMatchingLyrics: () -> Void = {}
-        private var onSelectEncoding: (LyricsTextEncoding) -> Void = { _ in }
-        private var onAdjustEarlier: () -> Void = {}
-        private var onAdjustLater: () -> Void = {}
-        private var onReset: () -> Void = {}
-
-        func menuNeedsUpdate(_ menu: NSMenu) {
-            guard let configuration else { return }
-            // Capture this song's actions when opening; playback updates must not replace an open menu.
-            updateCallbacks(from: configuration)
-            configuration.populateMenu(menu, coordinator: self)
-        }
-
-        func updateCallbacks(from menu: NativeLyricsOptionsMenu) {
-            onChooseLyricsFile = menu.onChooseLyricsFile
-            onReloadLyrics = menu.onReloadLyrics
-            onUseMatchingLyrics = menu.onUseMatchingLyrics
-            onSelectEncoding = menu.onSelectEncoding
-            onAdjustEarlier = menu.onAdjustEarlier
-            onAdjustLater = menu.onAdjustLater
-            onReset = menu.onReset
-        }
-
-        @objc func chooseLyricsFile() {
-            onChooseLyricsFile()
-        }
-
-        @objc func reloadLyrics() {
-            onReloadLyrics()
-        }
-
-        @objc func useMatchingLyrics() {
-            onUseMatchingLyrics()
-        }
-
-        @objc func selectEncoding(_ sender: NSMenuItem) {
-            guard let rawValue = sender.representedObject as? String,
-                  let encoding = LyricsTextEncoding(rawValue: rawValue) else { return }
-            onSelectEncoding(encoding)
-        }
-
-        @objc func adjustEarlier() {
-            onAdjustEarlier()
-        }
-
-        @objc func adjustLater() {
-            onAdjustLater()
-        }
-
-        @objc func resetTiming() {
-            onReset()
         }
     }
 }
@@ -562,12 +359,11 @@ private struct LyricsOverlayLayout {
 private struct StaticLyricsBackground: View {
     let coverPath: String?
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var artworkStore = ArtworkStore.shared
+    private let artworkStore = ArtworkStore.shared
     @State private var image: NSImage?
     @State private var displayedCacheKey: String?
     @State private var previousImage: NSImage?
     @State private var showsPreviousImage = false
-    @State private var crossfadeGeneration = 0
 
     private let imageTransitionDuration: TimeInterval = 0.36
 
@@ -636,16 +432,9 @@ private struct StaticLyricsBackground: View {
 
         guard previousImage != nil else { return }
 
-        crossfadeGeneration += 1
-        let generation = crossfadeGeneration
-
         withAnimation(.easeInOut(duration: imageTransitionDuration)) {
             showsPreviousImage = false
-        }
-
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(imageTransitionDuration * 1_000_000_000))
-            guard crossfadeGeneration == generation else { return }
+        } completion: {
             previousImage = nil
         }
     }
@@ -704,14 +493,13 @@ private final class LyricsBackdropCache {
         }
         if let task = inFlight[key] { return await task.value }
         let task = Task<NSImage, Never> {
-            await ArtworkWorkQueue.shared.perform {
-                let image = self.renderBackdrop(path: coverPath, colorScheme: colorScheme)
-                self.cache.setObject(image, forKey: key as NSString, cost: self.cost)
-                return image
+            await ArtworkStore.shared.performImageWork {
+                self.renderBackdrop(path: coverPath, colorScheme: colorScheme)
             }
         }
         inFlight[key] = task
         let image = await task.value
+        cache.setObject(image, forKey: key as NSString, cost: cost)
         inFlight[key] = nil
         return image
     }
@@ -853,7 +641,7 @@ private struct PlaybackToggleButtonStyle: ButtonStyle {
 
 struct LyricsPlaybackFollower<Content: View>: View {
     let lines: [LyricLine]
-    let progress: PlaybackProgress
+    let player: AudioPlayer
     @ViewBuilder let content: (Int?) -> Content
 
     @State private var activeLine: ActiveLine? = nil
@@ -868,8 +656,12 @@ struct LyricsPlaybackFollower<Content: View>: View {
             lines.indices.contains($0.index) && lines[$0.index].id == $0.id ? $0.index : nil
         }
         content(activeIndex)
-            .onReceive(progress.$time) { updateActiveLine(at: $0) }
-            .onChange(of: lines, initial: true) { updateActiveLine(at: progress.time) }
+            .onChange(of: player.currentTime, initial: true) { _, time in
+                updateActiveLine(at: time)
+            }
+            .onChange(of: lines, initial: true) {
+                updateActiveLine(at: player.currentTime)
+            }
     }
 
     private func updateActiveLine(at time: TimeInterval) {
@@ -903,10 +695,10 @@ struct SyncedLyricsView: View {
     var style: Style = .overlay
     var onSeek: ((TimeInterval) -> Void)?
 
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    @StateObject private var scrollController = LyricsScrollController()
-    @State private var lineMidYByID: [LyricLine.ID: CGFloat] = [:]
+    @State private var scrollPosition = ScrollPosition(idType: LyricLine.ID.self)
+    @State private var viewportHeight: CGFloat = 0
 
     private var lineSpacing: CGFloat { style == .widget ? 0 : 18 }
     private var lyricFocusAnchorY: CGFloat { style == .widget ? 0.3 : 0.18 }
@@ -956,55 +748,50 @@ struct SyncedLyricsView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let focusSpacerHeight = focusSpacerHeight(for: geometry.size.height)
-            let trailingSpacerHeight = style == .widget
-                ? geometry.size.height * (1 - lyricFocusAnchorY)
-                : focusSpacerHeight
-            let transitionAnimation = activeLineTransitionAnimation(duration: highlightTransitionDuration)
+        let focusSpacerHeight = focusSpacerHeight(for: viewportHeight)
+        let trailingSpacerHeight = style == .widget
+            ? viewportHeight * (1 - lyricFocusAnchorY)
+            : focusSpacerHeight
+        let transitionAnimation = activeLineTransitionAnimation(duration: highlightTransitionDuration)
 
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: lineSpacing) {
-                    Color.clear
-                        .frame(height: focusSpacerHeight)
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: lineSpacing) {
+                Color.clear
+                    .frame(height: focusSpacerHeight)
 
-                    ForEach(lines.enumerated(), id: \.element.id) { index, line in
-                        lyricRow(
-                            line: line,
-                            distanceFromActiveLine: distanceFromActiveLine(for: index, activeLineIndex: activeLineIndex),
-                            transitionAnimation: transitionAnimation
-                        )
-                        .id(line.id)
-                        .background {
-                            LyricsLinePositionReader(lineID: line.id)
-                        }
-                    }
-
-                    Color.clear
-                        .frame(height: trailingSpacerHeight)
+                ForEach(lines.enumerated(), id: \.element.id) { index, line in
+                    lyricRow(
+                        line: line,
+                        distanceFromActiveLine: distanceFromActiveLine(for: index, activeLineIndex: activeLineIndex),
+                        transitionAnimation: transitionAnimation
+                    )
+                    .id(line.id)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .coordinateSpace(name: LyricsScrollCoordinateSpace.name)
-                .background {
-                    LyricsScrollViewResolver(controller: scrollController)
-                }
+
+                Color.clear
+                    .frame(height: trailingSpacerHeight)
             }
-            .onPreferenceChange(LyricsLinePositionPreferenceKey.self) { positions in
-                lineMidYByID = positions
-                scrollToHighlightedLine(viewportHeight: geometry.size.height, animated: false)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scrollTargetLayout()
+        }
+        .scrollIndicators(.hidden)
+        .scrollPosition($scrollPosition, anchor: UnitPoint(x: 0.5, y: lyricFocusAnchorY))
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            if newHeight > 0 {
+                viewportHeight = newHeight
+                scrollToHighlightedLine(animated: false)
             }
-            .onAppear {
-                scrollToHighlightedLine(viewportHeight: geometry.size.height, animated: false)
-            }
-            .onChange(of: scrollController.attachmentRevision) {
-                scrollToHighlightedLine(viewportHeight: geometry.size.height, animated: false)
-            }
-            .onChange(of: highlightedLineID) { _, _ in
-                scrollToHighlightedLine(viewportHeight: geometry.size.height, animated: true)
-            }
-            .onChange(of: geometry.size.height) { _, _ in
-                scrollToHighlightedLine(viewportHeight: geometry.size.height, animated: false)
-            }
+        }
+        .onAppear {
+            scrollToHighlightedLine(animated: false)
+        }
+        .onChange(of: highlightedLineID) { _, _ in
+            scrollToHighlightedLine(animated: true)
+        }
+        .onChange(of: lines) { _, _ in
+            scrollToHighlightedLine(animated: false)
         }
     }
 
@@ -1026,15 +813,22 @@ struct SyncedLyricsView: View {
         }
     }
 
-    private func scrollToHighlightedLine(viewportHeight: CGFloat, animated: Bool) {
-        let duration: TimeInterval? = animated && !reducesMotion ? scrollTransitionDuration : nil
+    private func scrollToHighlightedLine(animated: Bool) {
         let targetLineID = highlightedLineID ?? (style == .widget ? lines.first?.id : nil)
-        guard let targetLineID else {
-            scrollController.scroll(to: 0, duration: duration)
-            return
+        let performScroll = {
+            if let targetLineID {
+                scrollPosition.scrollTo(id: targetLineID, anchor: UnitPoint(x: 0.5, y: lyricFocusAnchorY))
+            } else {
+                scrollPosition.scrollTo(edge: .top)
+            }
         }
-        guard let lineMidY = lineMidYByID[targetLineID] else { return }
-        scrollController.scroll(to: lineMidY - viewportHeight * lyricFocusAnchorY, duration: duration)
+        if animated && !reducesMotion {
+            withAnimation(.timingCurve(0.45, 0.0, 0.20, 1.0, duration: scrollTransitionDuration)) {
+                performScroll()
+            }
+        } else {
+            performScroll()
+        }
     }
 
     private func focusSpacerHeight(for viewportHeight: CGFloat) -> CGFloat {
@@ -1146,120 +940,9 @@ private struct LyricLineRow: View {
     }
 }
 
-private enum LyricsScrollCoordinateSpace {
-    static let name = "LyricsScrollCoordinateSpace"
-}
-
-private struct LyricsLinePositionPreferenceKey: PreferenceKey {
-    static var defaultValue: [LyricLine.ID: CGFloat] = [:]
-
-    static func reduce(value: inout [LyricLine.ID: CGFloat], nextValue: () -> [LyricLine.ID: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: { _, newValue in newValue })
-    }
-}
-
-private struct LyricsLinePositionReader: View {
-    let lineID: LyricLine.ID
-
-    var body: some View {
-        GeometryReader { proxy in
-            Color.clear.preference(
-                key: LyricsLinePositionPreferenceKey.self,
-                value: [lineID: proxy.frame(in: .named(LyricsScrollCoordinateSpace.name)).midY]
-            )
-        }
-    }
-}
-
-private struct LyricsScrollViewResolver: NSViewRepresentable {
-    let controller: LyricsScrollController
-
-    func makeNSView(context: Context) -> HostView {
-        let view = HostView()
-        view.controller = controller
-        return view
-    }
-
-    func updateNSView(_ nsView: HostView, context: Context) {}
-
-    static func dismantleNSView(_ nsView: HostView, coordinator: ()) {
-        nsView.controller?.detach(from: nsView)
-        nsView.controller = nil
-    }
-
-    final class HostView: NSView {
-        weak var controller: LyricsScrollController?
-
-        override func viewDidMoveToSuperview() {
-            super.viewDidMoveToSuperview()
-            updateAttachment()
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            updateAttachment()
-        }
-
-        private func updateAttachment() {
-            if window != nil, let scrollView = enclosingScrollView {
-                controller?.attach(to: scrollView, from: self)
-            } else {
-                controller?.detach(from: self)
-            }
-        }
-    }
-}
-
-private final class LyricsScrollController: ObservableObject {
-    @Published private(set) var attachmentRevision = 0
-    private weak var host: NSView?
-    private weak var scrollView: NSScrollView?
-
-    func attach(to scrollView: NSScrollView, from host: NSView) {
-        guard self.host !== host || self.scrollView !== scrollView else { return }
-        self.host = host
-        self.scrollView = scrollView
-
-        // Publish after AppKit finishes attaching the view to the SwiftUI hierarchy.
-        DispatchQueue.main.async { [weak self, weak host, weak scrollView] in
-            guard let self, let host, let scrollView,
-                  self.host === host, self.scrollView === scrollView else { return }
-            self.attachmentRevision += 1
-        }
-    }
-
-    func detach(from host: NSView) {
-        guard self.host === host else { return }
-        self.host = nil
-        scrollView = nil
-    }
-
-    func scroll(to offset: CGFloat, duration: TimeInterval?) {
-        guard let scrollView, let documentView = scrollView.documentView else { return }
-        let clipView = scrollView.contentView
-        let maximumOffset = max(documentView.bounds.height - clipView.bounds.height, 0)
-        let origin = CGPoint(x: clipView.bounds.origin.x, y: min(max(offset, 0), maximumOffset))
-
-        guard let duration else {
-            clipView.scroll(to: origin)
-            scrollView.reflectScrolledClipView(clipView)
-            return
-        }
-
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = duration
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.45, 0.0, 0.20, 1.0)
-            clipView.animator().setBoundsOrigin(origin)
-        } completionHandler: { [weak scrollView] in
-            guard let scrollView else { return }
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-        }
-    }
-}
-
 private struct PlainLyricsView: View {
     let lines: [String]
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
 
     var body: some View {
         if lines.isEmpty {
@@ -1268,9 +951,9 @@ private struct PlainLyricsView: View {
                 detail: settings.text(.emptyLyrics)
             )
         } else {
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 16) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    ForEach(lines.enumerated(), id: \.offset) { _, line in
                         Text(line)
                             .font(.system(size: 24, weight: .semibold))
                             .lineSpacing(8)
@@ -1281,6 +964,7 @@ private struct PlainLyricsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 48)
             }
+            .scrollIndicators(.hidden)
         }
     }
 }
@@ -1305,8 +989,8 @@ private struct LyricsInfoStateView: View {
 }
 
 struct LyricsWindowView: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
@@ -1315,18 +999,15 @@ struct LyricsWindowView: View {
                 LyricsOverlayView(song: currentSong) {
                     dismissWindow(id: "lyrics")
                 }
-                .environmentObject(audioPlayer)
-                .environmentObject(settings)
             } else {
                 EmptyLyricsWindowView {
                     dismissWindow(id: "lyrics")
                 }
-                .environmentObject(settings)
             }
         }
         .frame(minWidth: 980, minHeight: 600)
         .background {
-            LyricsWindowConfigurator()
+            WindowFrameObserver(windowKind: .lyrics, enablesFullScreenPrimary: true)
                 .frame(width: 0, height: 0)
             PlaybackSpaceKeyHandler()
                 .frame(width: 0, height: 0)
@@ -1334,20 +1015,37 @@ struct LyricsWindowView: View {
     }
 }
 
-private struct LyricsWindowConfigurator: NSViewRepresentable {
+struct WindowFrameObserver: NSViewRepresentable {
+    let windowKind: WindowFramePersistence.Window
+    var enablesFullScreenPrimary = false
+
     func makeNSView(context: Context) -> HostView {
-        HostView()
+        HostView(windowKind: windowKind, enablesFullScreenPrimary: enablesFullScreenPrimary)
     }
 
-    func updateNSView(_ nsView: HostView, context: Context) {}
+    func updateNSView(_ nsView: HostView, context: Context) {
+        nsView.windowKind = windowKind
+        nsView.enablesFullScreenPrimary = enablesFullScreenPrimary
+    }
 
     static func dismantleNSView(_ nsView: HostView, coordinator: ()) {
         nsView.stopObservingWindow()
     }
 
     final class HostView: NSView {
+        var windowKind: WindowFramePersistence.Window
+        var enablesFullScreenPrimary: Bool
         private weak var configuredWindow: NSWindow?
         private var frameObservers: [NSObjectProtocol] = []
+
+        init(windowKind: WindowFramePersistence.Window, enablesFullScreenPrimary: Bool) {
+            self.windowKind = windowKind
+            self.enablesFullScreenPrimary = enablesFullScreenPrimary
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
 
         deinit {
             removeFrameObservers()
@@ -1360,12 +1058,10 @@ private struct LyricsWindowConfigurator: NSViewRepresentable {
             guard let window else { return }
 
             configuredWindow = window
-            window.collectionBehavior.insert(.fullScreenPrimary)
-            window.collectionBehavior.remove(.fullScreenAuxiliary)
-            window.titlebarAppearsTransparent = true
-            window.isOpaque = false
-            window.backgroundColor = .clear
-
+            if enablesFullScreenPrimary {
+                window.collectionBehavior.insert(.fullScreenPrimary)
+                window.collectionBehavior.remove(.fullScreenAuxiliary)
+            }
             observeFrameChanges(for: window)
         }
 
@@ -1386,13 +1082,9 @@ private struct LyricsWindowConfigurator: NSViewRepresentable {
             frameObservers = notifications.map { name in
                 center.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
                     guard let self, let window, self.configuredWindow === window else { return }
-                    self.saveFrame(for: window)
+                    WindowFramePersistence.saveFrame(window.frame, for: self.windowKind)
                 }
             }
-        }
-
-        private func saveFrame(for window: NSWindow) {
-            WindowFramePersistence.saveFrame(window.frame, for: .lyrics)
         }
 
         private func removeFrameObservers() {
@@ -1438,7 +1130,7 @@ enum WindowFramePersistence {
 }
 
 private struct EmptyLyricsWindowView: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     let onClose: () -> Void
 
     var body: some View {

@@ -11,24 +11,27 @@ struct MainView: View {
     let isLyricsWindowOpen: Bool
 
     @Environment(\.openWindow) private var openWindow
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
 
-    @StateObject private var sidebarState = LibrarySidebarState()
+    @SceneStorage("sidebar.isCollapsed") private var isSidebarCollapsed = false
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var selection: LibrarySelection = .home
-    @StateObject private var libraryToolbar = LibraryToolbarState()
     @State private var embeddedLyricsPhase: EmbeddedLyricsPhase = .closed
+    @State private var isLyricsSurfaceVisible = false
     @State private var isLyricsImmersiveFullScreen = false
+    @State private var windowHeight: CGFloat = 760
+    @State private var isFolderImporterPresented = false
 
     private let playerBarWidth: CGFloat = 648
     private var isLyricsMounted: Bool { embeddedLyricsPhase != .closed }
 
     var body: some View {
         NativeLibrarySplitView(
-            sidebarState: sidebarState,
-            minimumDetailWidth: playerBarWidth,
-            toolbar: libraryToolbar
+            columnVisibility: $columnVisibility,
+            minimumDetailWidth: playerBarWidth
         ) {
             SidebarView(selection: $selection)
                 .toolbar(removing: isLyricsMounted ? .sidebarToggle : nil)
@@ -45,11 +48,12 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.bottom, 20)
             }
-            .background(MintTheme.contentBackground)
             .navigationTitle(isLyricsMounted ? "" : currentTitle)
             .toolbar {
-                if !isLyricsMounted {
-                    libraryToolbarItems
+                if !isLyricsMounted && isSidebarCollapsed {
+                    ToolbarItem(placement: .principal) {
+                        CollapsedSidebarNavigationPicker(selection: $selection)
+                    }
                 }
             }
         }
@@ -58,51 +62,69 @@ struct MainView: View {
         .disabled(isLyricsMounted)
         .accessibilityHidden(isLyricsMounted)
         .overlay {
-            EmbeddedLyricsPresentationLayer(
-                song: isLyricsMounted ? audioPlayer.currentSong : nil,
-                isPresented: embeddedLyricsPhase == .presented,
-                showsImmersiveControls: isLyricsImmersiveFullScreen,
-                audioPlayer: audioPlayer,
-                settings: settings,
-                onClose: dismissEmbeddedLyrics,
-                onDismissed: finishDismissingEmbeddedLyrics
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .allowsHitTesting(isLyricsMounted)
-            .accessibilityHidden(!isLyricsMounted)
-            .ignoresSafeArea(.container, edges: .top)
+            if isLyricsMounted, let song = audioPlayer.currentSong {
+                embeddedLyricsOverlay(for: song)
+            }
         }
         .environment(\.isPlayerOverlayPresented, isLyricsMounted)
+        .toolbar(removing: isLyricsMounted ? .title : nil)
         .toolbarBackgroundVisibility(isLyricsMounted ? .hidden : .automatic, for: .windowToolbar)
+        .toolbarVisibility(isLyricsMounted && isLyricsImmersiveFullScreen ? .hidden : .automatic, for: .windowToolbar)
         .toolbar {
-            if isLyricsMounted {
-                if !isLyricsImmersiveFullScreen {
-                    ToolbarSpacer(.flexible)
+            if isLyricsMounted && !isLyricsImmersiveFullScreen {
+                ToolbarSpacer(.flexible)
 
-                    ToolbarItem(id: "embeddedLyrics.close", placement: .automatic) {
-                        Button(action: dismissEmbeddedLyrics) {
-                            Label(settings.text(.close), systemImage: "chevron.down")
-                        }
-                        .labelStyle(.iconOnly)
-                        .environment(\.colorScheme, .dark)
-                        .help(settings.text(.close))
-                        .accessibilityLabel(settings.text(.close))
+                ToolbarItem(id: "embeddedLyrics.close", placement: .automatic) {
+                    Button(action: dismissEmbeddedLyrics) {
+                        Label(settings.text(.close), systemImage: "chevron.down")
                     }
+                    .labelStyle(.iconOnly)
+                    .environment(\.colorScheme, .dark)
+                    .help(settings.text(.close))
+                    .accessibilityLabel(settings.text(.close))
                 }
             }
         }
+        .focusedSceneValue(\.isFolderImporterPresented, $isFolderImporterPresented)
+        .fileImporter(
+            isPresented: $isFolderImporterPresented,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case .success(let urls) = result else { return }
+            for url in urls {
+                musicLibrary.addLibrarySource(name: url.lastPathComponent, path: url.path)
+            }
+        }
         .frame(minWidth: 980, minHeight: 600)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.height
+        } action: { newHeight in
+            if newHeight > 0 {
+                windowHeight = newHeight
+            }
+        }
         .background {
-            MainWindowLyricsChromeConfigurator(
-                isPresented: isLyricsMounted,
-                isImmersiveFullScreen: $isLyricsImmersiveFullScreen
-            )
+            WindowFullScreenObserver(isFullScreen: $isLyricsImmersiveFullScreen)
                 .frame(width: 0, height: 0)
             PlaybackSpaceKeyHandler()
                 .frame(width: 0, height: 0)
         }
+        .onAppear {
+            let desiredVisibility: NavigationSplitViewVisibility = isSidebarCollapsed ? .detailOnly : .all
+            if columnVisibility != desiredVisibility {
+                columnVisibility = desiredVisibility
+            }
+        }
+        .onChange(of: columnVisibility) { _, newValue in
+            let collapsed = newValue == .detailOnly
+            if isSidebarCollapsed != collapsed {
+                isSidebarCollapsed = collapsed
+            }
+        }
         .onChange(of: audioPlayer.currentSong?.id) { _, songID in
             if songID == nil, isLyricsMounted {
+                isLyricsSurfaceVisible = false
                 embeddedLyricsPhase = .closed
             }
         }
@@ -114,35 +136,23 @@ struct MainView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var libraryToolbarItems: some ToolbarContent {
-        if let backTitle = libraryToolbar.appearance.backTitle {
-            ToolbarItem(placement: .navigation) {
-                Button(action: libraryToolbar.goBack) {
-                    Label(backTitle, systemImage: "chevron.left")
+    private func embeddedLyricsOverlay(for song: Song) -> some View {
+        LyricsOverlayView(song: song, extendsBackgroundIntoSafeArea: false, onClose: dismissEmbeddedLyrics)
+            .overlay(alignment: .topTrailing) {
+                if isLyricsImmersiveFullScreen {
+                    ImmersiveLyricsControls(onClose: dismissEmbeddedLyrics)
+                        .padding(.top, 20)
+                        .padding(.trailing, 24)
                 }
-                .labelStyle(.iconOnly)
             }
-        }
-
-        if sidebarState.isCollapsed {
-            ToolbarItem(placement: .principal) {
-                CollapsedSidebarNavigationPicker(selection: $selection)
-            }
-        }
-
-        if libraryToolbar.appearance.showsSort {
-            ToolbarItem(placement: .primaryAction) {
-                SongSortButton(sortOrder: libraryToolbar.sortOrder)
-            }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
-
-        if let prompt = libraryToolbar.appearance.searchPrompt {
-            ToolbarItem(placement: .primaryAction) {
-                NativeToolbarSearchField(text: libraryToolbar.searchText, prompt: prompt)
-            }
-        }
+            .environment(\.colorScheme, .dark)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .compositingGroup()
+            .offset(y: isLyricsSurfaceVisible || reducesMotion ? 0 : windowHeight)
+            .opacity(reducesMotion ? (isLyricsSurfaceVisible ? 1 : 0) : 1)
+            .allowsHitTesting(embeddedLyricsPhase == .presented)
+            .accessibilityHidden(!isLyricsSurfaceVisible)
+            .ignoresSafeArea(.container, edges: .top)
     }
 
     private var currentTitle: String {
@@ -189,7 +199,7 @@ struct MainView: View {
                 scopedSongs: musicLibrary.favoriteSongs,
                 columnPreferenceScope: .favorites
             )
-                .dropToImport()
+            .dropToImport()
         case .playlist(let id):
             if let playlist = musicLibrary.playlists.first(where: { $0.id == id }) {
                 SongsView(
@@ -200,9 +210,9 @@ struct MainView: View {
                     playlistId: id,
                     columnPreferenceScope: .playlist
                 )
-                    .dropToImport()
+                .dropToImport()
             } else {
-                EmptyStateView(title: settings.text(.playlistNotFound), systemImage: "list.bullet")
+                ContentUnavailableView(settings.text(.playlistNotFound), systemImage: "list.bullet")
             }
         case .folder(let id):
             if let source = musicLibrary.librarySources.first(where: { $0.id == id }) {
@@ -216,7 +226,7 @@ struct MainView: View {
                 )
                 .dropToImport()
             } else {
-                EmptyStateView(title: settings.text(.folderNotFound), systemImage: "folder")
+                ContentUnavailableView(settings.text(.folderNotFound), systemImage: "folder")
             }
         }
     }
@@ -239,26 +249,51 @@ struct MainView: View {
 
     private func presentEmbeddedLyrics() {
         guard embeddedLyricsPhase == .closed, audioPlayer.currentSong != nil else { return }
+        isLyricsSurfaceVisible = false
         embeddedLyricsPhase = .presented
+        Task { @MainActor in
+            await Task.yield()
+            guard embeddedLyricsPhase == .presented else { return }
+            withAnimation(.easeInOut(duration: reducesMotion ? 0.16 : 0.38)) {
+                isLyricsSurfaceVisible = true
+            }
+        }
     }
 
     private func dismissEmbeddedLyrics() {
         guard embeddedLyricsPhase == .presented else { return }
         embeddedLyricsPhase = .dismissing
-    }
-
-    private func finishDismissingEmbeddedLyrics() {
-        guard embeddedLyricsPhase == .dismissing else { return }
-        embeddedLyricsPhase = .closed
+        withAnimation(.easeInOut(duration: reducesMotion ? 0.16 : 0.38)) {
+            isLyricsSurfaceVisible = false
+        } completion: {
+            guard embeddedLyricsPhase == .dismissing else { return }
+            embeddedLyricsPhase = .closed
+        }
     }
 }
 
-private struct MainWindowLyricsChromeConfigurator: NSViewRepresentable {
-    let isPresented: Bool
-    @Binding var isImmersiveFullScreen: Bool
+private struct ImmersiveLyricsControls: View {
+    @Environment(SettingsManager.self) private var settings
+    let onClose: () -> Void
+
+    var body: some View {
+        Button(action: onClose) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .help(settings.text(.close))
+        .accessibilityLabel(settings.text(.close))
+    }
+}
+
+private struct WindowFullScreenObserver: NSViewRepresentable {
+    @Binding var isFullScreen: Bool
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(isImmersiveFullScreen: $isImmersiveFullScreen)
+        Coordinator(isFullScreen: $isFullScreen)
     }
 
     func makeNSView(context: Context) -> HostView {
@@ -268,13 +303,11 @@ private struct MainWindowLyricsChromeConfigurator: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: HostView, context: Context) {
-        nsView.coordinator = context.coordinator
-        context.coordinator.updateImmersiveBinding($isImmersiveFullScreen)
-        context.coordinator.configureSoon(from: nsView, isPresented: isPresented)
+        context.coordinator.isFullScreen = $isFullScreen
     }
 
     static func dismantleNSView(_ nsView: HostView, coordinator: Coordinator) {
-        coordinator.restoreWindow()
+        coordinator.stopObserving()
     }
 
     final class HostView: NSView {
@@ -282,177 +315,59 @@ private struct MainWindowLyricsChromeConfigurator: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            coordinator?.configureSoon(from: self)
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil {
-                coordinator?.restoreWindow()
-            }
-            super.viewWillMove(toWindow: newWindow)
+            coordinator?.observe(window: window)
         }
     }
 
     final class Coordinator {
-        private weak var configuredWindow: NSWindow?
-        private var requestedPresentation = false
-        private var isWindowFullScreen = false
-        private var originalWindowState: WindowState?
-        private var fullScreenObservers: [NSObjectProtocol] = []
-        private var immersiveBinding: Binding<Bool>
-        private var lastPublishedImmersiveState = false
+        var isFullScreen: Binding<Bool>
+        private weak var observedWindow: NSWindow?
+        private var observers: [NSObjectProtocol] = []
 
-        init(isImmersiveFullScreen: Binding<Bool>) {
-            immersiveBinding = isImmersiveFullScreen
+        init(isFullScreen: Binding<Bool>) {
+            self.isFullScreen = isFullScreen
         }
 
         deinit {
-            removeFullScreenObservers()
+            stopObserving()
         }
 
-        func updateImmersiveBinding(_ binding: Binding<Bool>) {
-            immersiveBinding = binding
-        }
-
-        func configureSoon(from view: NSView, isPresented: Bool? = nil) {
-            if let isPresented {
-                requestedPresentation = isPresented
-            }
-
-            DispatchQueue.main.async { [weak self, weak view] in
-                guard let self, let view else { return }
-                self.configureWindow(from: view)
-            }
-        }
-
-        func restoreWindow() {
-            if let window = configuredWindow {
-                restorePresentationState(on: window)
-            }
-            originalWindowState = nil
-            removeFullScreenObservers()
-            configuredWindow = nil
-            publishImmersiveState(false)
-        }
-
-        private func configureWindow(from view: NSView) {
-            guard let window = view.window else {
-                restoreWindow()
+        func observe(window: NSWindow?) {
+            guard observedWindow !== window else { return }
+            stopObserving()
+            guard let window else {
+                publish(false)
                 return
             }
 
-            if configuredWindow !== window {
-                restoreWindow()
-                configuredWindow = window
-                isWindowFullScreen = window.styleMask.contains(.fullScreen)
-                observeFullScreenChanges(for: window)
-            }
-
-            if requestedPresentation {
-                if originalWindowState == nil {
-                    originalWindowState = WindowState(window: window)
-                }
-                applyLyricsPresentation(to: window)
-            } else {
-                restorePresentationState(on: window)
-                originalWindowState = nil
-            }
-
-            publishImmersiveState(requestedPresentation && isWindowFullScreen)
-        }
-
-        private func applyLyricsPresentation(to window: NSWindow) {
-            window.styleMask.insert(.fullSizeContentView)
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.titlebarSeparatorStyle = .none
-
-            if isWindowFullScreen {
-                window.toolbar?.isVisible = false
-            } else if let toolbarIsVisible = originalWindowState?.toolbarIsVisible {
-                window.toolbar?.isVisible = toolbarIsVisible
-            }
-        }
-
-        private func restorePresentationState(on window: NSWindow) {
-            guard let originalWindowState else { return }
-
-            if originalWindowState.usesFullSizeContentView {
-                window.styleMask.insert(.fullSizeContentView)
-            } else {
-                window.styleMask.remove(.fullSizeContentView)
-            }
-            window.titlebarAppearsTransparent = originalWindowState.titlebarAppearsTransparent
-            window.titleVisibility = originalWindowState.titleVisibility
-            window.titlebarSeparatorStyle = originalWindowState.titlebarSeparatorStyle
-            if let toolbarIsVisible = originalWindowState.toolbarIsVisible {
-                window.toolbar?.isVisible = toolbarIsVisible
-            }
-        }
-
-        private func observeFullScreenChanges(for window: NSWindow) {
-            removeFullScreenObservers()
+            observedWindow = window
+            publish(window.styleMask.contains(.fullScreen))
 
             let center = NotificationCenter.default
-            let notifications: [(NSNotification.Name, Bool)] = [
+            let events: [(NSNotification.Name, Bool)] = [
                 (NSWindow.willEnterFullScreenNotification, true),
                 (NSWindow.didEnterFullScreenNotification, true),
                 (NSWindow.willExitFullScreenNotification, false),
                 (NSWindow.didExitFullScreenNotification, false)
             ]
-
-            fullScreenObservers = notifications.map { name, isFullScreen in
+            observers = events.map { name, flag in
                 center.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
-                    guard let self, let window, self.configuredWindow === window else { return }
-                    self.handleFullScreenChange(isFullScreen, for: window)
+                    guard let self, let window, self.observedWindow === window else { return }
+                    self.publish(flag)
                 }
             }
         }
 
-        private func handleFullScreenChange(_ isFullScreen: Bool, for window: NSWindow) {
-            isWindowFullScreen = isFullScreen
-
-            if requestedPresentation {
-                applyLyricsPresentation(to: window)
-            }
-            publishImmersiveState(requestedPresentation && isFullScreen)
-
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window, self.configuredWindow === window else { return }
-                if self.requestedPresentation {
-                    self.applyLyricsPresentation(to: window)
-                }
-            }
+        func stopObserving() {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            observedWindow = nil
         }
 
-        private func publishImmersiveState(_ isImmersive: Bool) {
-            guard lastPublishedImmersiveState != isImmersive else { return }
-            lastPublishedImmersiveState = isImmersive
-
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.immersiveBinding.wrappedValue != isImmersive else { return }
-                self.immersiveBinding.wrappedValue = isImmersive
-            }
-        }
-
-        private func removeFullScreenObservers() {
-            fullScreenObservers.forEach(NotificationCenter.default.removeObserver)
-            fullScreenObservers = []
-        }
-
-        private struct WindowState {
-            let usesFullSizeContentView: Bool
-            let titlebarAppearsTransparent: Bool
-            let titleVisibility: NSWindow.TitleVisibility
-            let titlebarSeparatorStyle: NSTitlebarSeparatorStyle
-            let toolbarIsVisible: Bool?
-
-            init(window: NSWindow) {
-                usesFullSizeContentView = window.styleMask.contains(.fullSizeContentView)
-                titlebarAppearsTransparent = window.titlebarAppearsTransparent
-                titleVisibility = window.titleVisibility
-                titlebarSeparatorStyle = window.titlebarSeparatorStyle
-                toolbarIsVisible = window.toolbar?.isVisible
+        private func publish(_ value: Bool) {
+            Task { @MainActor [weak self] in
+                guard let self, self.isFullScreen.wrappedValue != value else { return }
+                self.isFullScreen.wrappedValue = value
             }
         }
     }
@@ -460,102 +375,30 @@ private struct MainWindowLyricsChromeConfigurator: NSViewRepresentable {
 
 private struct CollapsedSidebarNavigationPicker: View {
     @Binding var selection: LibrarySelection
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
 
     private let items: [LibrarySidebarItem] = [.home, .songs, .albums, .artists]
 
     var body: some View {
-        NativeCollapsedSidebarTabBar(
-            items: items,
-            selectedItem: selectedItem,
-            titleProvider: tabTitle(for:)
-        )
+        Picker(settings.text(.library), selection: selectedItem) {
+            ForEach(items, id: \.self) { item in
+                Text(item.title(language: settings.effectiveLanguage))
+                    .tag(Optional(item))
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
         .fixedSize()
     }
 
     private var selectedItem: Binding<LibrarySidebarItem?> {
         Binding(
-            get: {
-                LibrarySidebarItem(selection: selection)
-            },
+            get: { LibrarySidebarItem(selection: selection) },
             set: { item in
                 guard let item else { return }
                 selection = item.selection
             }
         )
-    }
-
-    private func tabTitle(for item: LibrarySidebarItem) -> String {
-        item.title(language: settings.effectiveLanguage)
-    }
-}
-
-private struct NativeCollapsedSidebarTabBar: NSViewRepresentable {
-    let items: [LibrarySidebarItem]
-    @Binding var selectedItem: LibrarySidebarItem?
-    let titleProvider: (LibrarySidebarItem) -> String
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(selectedItem: $selectedItem, items: items)
-    }
-
-    func makeNSView(context: Context) -> NSSegmentedControl {
-        let control = NSSegmentedControl()
-        control.segmentStyle = .automatic
-        control.borderShape = .capsule
-        control.trackingMode = .selectOne
-        control.segmentDistribution = .fillEqually
-        control.controlSize = .regular
-        control.target = context.coordinator
-        control.action = #selector(Coordinator.selectionChanged(_:))
-        configure(control, context: context)
-        return control
-    }
-
-    func updateNSView(_ nsView: NSSegmentedControl, context: Context) {
-        context.coordinator.selectedItem = $selectedItem
-        context.coordinator.items = items
-        configure(nsView, context: context)
-    }
-
-    private func configure(_ control: NSSegmentedControl, context: Context) {
-        control.segmentCount = items.count
-
-        for (index, item) in items.enumerated() {
-            let title = titleProvider(item)
-            control.setLabel(title, forSegment: index)
-            control.setTag(index, forSegment: index)
-            control.setAlignment(.center, forSegment: index)
-            control.setWidth(segmentWidth(for: title, control: control), forSegment: index)
-        }
-
-        if let selectedItem, let selectedIndex = items.firstIndex(of: selectedItem) {
-            control.selectedSegment = selectedIndex
-        } else {
-            control.selectedSegment = -1
-        }
-    }
-
-    private func segmentWidth(for title: String, control: NSSegmentedControl) -> CGFloat {
-        let font = control.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize(for: control.controlSize))
-        let measuredWidth = (title as NSString).size(withAttributes: [.font: font]).width
-        return ceil(measuredWidth + 38)
-    }
-
-    final class Coordinator: NSObject {
-        var selectedItem: Binding<LibrarySidebarItem?>
-        var items: [LibrarySidebarItem]
-
-        init(selectedItem: Binding<LibrarySidebarItem?>, items: [LibrarySidebarItem]) {
-            self.selectedItem = selectedItem
-            self.items = items
-        }
-
-        @objc func selectionChanged(_ sender: NSSegmentedControl) {
-            let index = sender.selectedSegment
-            guard items.indices.contains(index) else { return }
-            selectedItem.wrappedValue = items[index]
-        }
     }
 }
 

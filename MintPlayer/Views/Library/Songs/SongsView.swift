@@ -6,9 +6,10 @@ struct SongsView: View {
         case table
     }
 
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
+    @Environment(\.isPlayerOverlayPresented) private var isPlayerOverlayPresented
 
     let title: String
     let subtitle: String?
@@ -22,6 +23,7 @@ struct SongsView: View {
     @State private var selectedSongIDs = Set<Song.ID>()
     @State private var sortOrder = [KeyPathComparator(\Song.title)]
     @State private var displayedSongs: [Song] = []
+    @State private var isFolderImporterPresented = false
 
     init(
         title: String,
@@ -45,40 +47,14 @@ struct SongsView: View {
         scopedSongs ?? musicLibrary.songs
     }
 
-    private var searchTextBinding: Binding<String> {
-        Binding(
-            get: { searchText },
-            set: { newValue in
-                searchText = newValue
-                rebuildDisplayedSongs(searchText: newValue)
-            }
-        )
-    }
-
-    private var sortOrderBinding: Binding<[KeyPathComparator<Song>]> {
-        Binding(
-            get: { sortOrder },
-            set: { newValue in
-                sortOrder = newValue
-                rebuildDisplayedSongs(sortOrder: newValue)
-            }
-        )
-    }
-
     var body: some View {
         ZStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 18) {
                 topControls
 
                 if displayedSongs.isEmpty {
-                    EmptyStateView(
-                        title: emptyStateTitle,
-                        systemImage: "music.note.list",
-                        detail: emptyStateDetail,
-                        actionTitle: searchText.isEmpty && scopedSongs == nil ? settings.text(.addMusicFolder) : nil,
-                        action: { MusicFolderImporter.present(for: musicLibrary) }
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    emptyState
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     songContent
                 }
@@ -88,21 +64,64 @@ struct SongsView: View {
             .padding(.top, 28)
             .padding(.bottom, 0)
         }
-        .preference(
-            key: LibraryToolbarPreferenceKey.self,
-            value: LibraryToolbarConfiguration(
-                id: "songs.\(columnPreferenceScope.rawValue).\(playlistId?.uuidString ?? title)",
-                searchText: searchTextBinding,
-                searchPrompt: settings.text(.searchSongs),
-                sortOrder: sortOrderBinding
-            )
-        )
+        .librarySearchable(isEnabled: true, text: $searchText, prompt: settings.text(.searchSongs))
+        .toolbar {
+            if !isPlayerOverlayPresented {
+                ToolbarItem(placement: .primaryAction) {
+                    SongSortButton(sortOrder: $sortOrder)
+                }
+            }
+        }
+        .fileImporter(
+            isPresented: $isFolderImporterPresented,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case .success(let urls) = result else { return }
+            for url in urls {
+                musicLibrary.addLibrarySource(name: url.lastPathComponent, path: url.path)
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             rebuildDisplayedSongs()
         }
         .onChange(of: sourceSongs) { _, _ in
             rebuildDisplayedSongs()
+        }
+        .onChange(of: searchText) { _, _ in
+            rebuildDisplayedSongs()
+        }
+        .onChange(of: sortOrder) { _, _ in
+            rebuildDisplayedSongs()
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if !searchText.isEmpty {
+            ContentUnavailableView(settings.text(.noMatchingSongs), systemImage: "magnifyingglass")
+        } else if searchText.isEmpty && scopedSongs == nil {
+            ContentUnavailableView {
+                Label(emptyStateTitle, systemImage: "music.note.list")
+            } description: {
+                if let emptyStateDetail {
+                    Text(emptyStateDetail)
+                }
+            } actions: {
+                Button(settings.text(.addMusicFolder)) {
+                    isFolderImporterPresented = true
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else {
+            ContentUnavailableView {
+                Label(emptyStateTitle, systemImage: "music.note.list")
+            } description: {
+                if let emptyStateDetail {
+                    Text(emptyStateDetail)
+                }
+            }
         }
     }
 
@@ -153,14 +172,12 @@ struct SongsView: View {
     }
 
     private var emptyStateTitle: String {
-        if !searchText.isEmpty { return settings.text(.noMatchingSongs) }
         if playlistId != nil { return settings.text(.emptyPlaylist) }
         if title == settings.text(.favorites) { return settings.text(.noFavoriteSongs) }
         return settings.text(.noSongsYet)
     }
 
     private var emptyStateDetail: String? {
-        guard searchText.isEmpty else { return nil }
         if playlistId != nil { return settings.text(.emptyPlaylistHint) }
         if title == settings.text(.favorites) { return settings.text(.favoriteSongsHint) }
         return settings.text(.importPrompt)
@@ -176,7 +193,7 @@ struct SongsView: View {
                 bottomContentInset: 112,
                 playlistId: playlistId,
                 selectedSongIDs: $selectedSongIDs,
-                sortOrder: sortOrderBinding
+                sortOrder: $sortOrder
             )
         case .table:
             CustomizableSongsTable(
@@ -185,31 +202,25 @@ struct SongsView: View {
                 bottomContentInset: 112,
                 playlistId: playlistId,
                 selectedSongIDs: $selectedSongIDs,
-                sortOrder: sortOrderBinding
+                sortOrder: $sortOrder
             )
         }
     }
 
-    private func rebuildDisplayedSongs(
-        searchText requestedSearchText: String? = nil,
-        sortOrder requestedSortOrder: [KeyPathComparator<Song>]? = nil
-    ) {
-        let activeSearchText = requestedSearchText ?? searchText
-        let activeSortOrder = requestedSortOrder ?? sortOrder
+    private func rebuildDisplayedSongs() {
         let filteredSongs: [Song]
-
-        if activeSearchText.isEmpty {
+        if searchText.isEmpty {
             filteredSongs = sourceSongs
         } else {
             filteredSongs = sourceSongs.filter { song in
-                song.title.localizedCaseInsensitiveContains(activeSearchText) ||
-                    song.artist.localizedCaseInsensitiveContains(activeSearchText) ||
-                    song.album.localizedCaseInsensitiveContains(activeSearchText) ||
-                    song.displayGenre.localizedCaseInsensitiveContains(activeSearchText)
+                song.title.localizedCaseInsensitiveContains(searchText) ||
+                    song.artist.localizedCaseInsensitiveContains(searchText) ||
+                    song.album.localizedCaseInsensitiveContains(searchText) ||
+                    song.displayGenre.localizedCaseInsensitiveContains(searchText)
             }
         }
 
-        let nextDisplayedSongs = filteredSongs.sorted(using: activeSortOrder)
+        let nextDisplayedSongs = filteredSongs.sorted(using: sortOrder)
         displayedSongs = nextDisplayedSongs
 
         let visibleIDs = Set(nextDisplayedSongs.map(\.id))

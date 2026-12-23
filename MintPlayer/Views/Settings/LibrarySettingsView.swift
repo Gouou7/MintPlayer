@@ -2,20 +2,20 @@ import SwiftUI
 import AppKit
 
 struct LibrarySettingsView: View {
-    @EnvironmentObject private var settings: SettingsManager
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var mcpService: MCPServiceController
+    @Environment(SettingsManager.self) private var settings
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(MCPServiceController.self) private var mcpService
 
-    @State private var selectedTheme = ThemeMode.dark
-    @State private var selectedLanguage = AppLanguage.system
-    @State private var selectedLyricsPresentationMode = LyricsPresentationMode.embedded
-    @State private var lyricsBlurEnabled = true
     @State private var showFolderPicker = false
-    @State private var newLibraryPath = ""
+    @State private var pendingLibraryURL: URL?
+    @State private var pendingLibraryName = ""
+    @State private var isAddLibraryAlertPresented = false
     @State private var folderPendingDeletion: MusicLibrarySource?
     @State private var mcpCopyError: String?
 
     var body: some View {
+        @Bindable var settings = settings
+
         Form {
             if let message = musicLibrary.lastScanError {
                 Section {
@@ -24,9 +24,9 @@ struct LibrarySettingsView: View {
                     }
                 }
             }
-            appearanceSettings
-            playbackSettings
-            mcpSettings
+            appearanceSettings(settings: settings)
+            playbackSettings(settings: settings)
+            mcpSettings(settings: settings)
             librarySettings
             aboutSettings
         }
@@ -35,26 +35,21 @@ struct LibrarySettingsView: View {
         .scrollEdgeEffectHidden(false, for: .top)
         .frame(minWidth: 620, minHeight: 640)
         .background {
-            SettingsWindowConfigurator()
+            WindowFrameObserver(windowKind: .settings)
                 .frame(width: 0, height: 0)
         }
-        .onAppear {
-            selectedTheme = settings.theme
-            selectedLanguage = settings.language
-            selectedLyricsPresentationMode = settings.lyricsPresentationMode
-            lyricsBlurEnabled = settings.lyricsBlurEnabled
-        }
-        .onChange(of: selectedTheme) { _, newTheme in
-            settings.updateTheme(newTheme)
-        }
-        .onChange(of: selectedLanguage) { _, newLanguage in
-            settings.updateLanguage(newLanguage)
-        }
-        .onChange(of: selectedLyricsPresentationMode) { _, newMode in
-            settings.updateLyricsPresentationMode(newMode)
-        }
-        .onChange(of: lyricsBlurEnabled) { _, isEnabled in
-            settings.updateLyricsBlurEnabled(isEnabled)
+        .alert(settings.text(.addMusicLibrary), isPresented: $isAddLibraryAlertPresented) {
+            TextField(settings.text(.name), text: $pendingLibraryName)
+            Button(settings.text(.add)) {
+                confirmAddLibrary()
+            }
+            .disabled(pendingLibraryName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button(settings.text(.cancel), role: .cancel) {
+                pendingLibraryURL = nil
+                pendingLibraryName = ""
+            }
+        } message: {
+            Text(settings.text(.enterLibraryName))
         }
         .confirmationDialog(
             settings.text(.deleteFolderQuestion),
@@ -80,58 +75,73 @@ struct LibrarySettingsView: View {
             switch result {
             case .success(let urls):
                 guard let url = urls.first else { return }
-                newLibraryPath = url.path
-                addLibrary(url: url)
+                pendingLibraryURL = url
+                pendingLibraryName = url.lastPathComponent
+                isAddLibraryAlertPresented = true
             case .failure(let error):
                 print("Error picking folder: \(error)")
             }
         }
     }
 
-    private var appearanceSettings: some View {
-        Section(settings.text(.appearance)) {
-            SettingsPickerRow(
-                title: settings.text(.interfaceTheme),
-                description: settings.text(.themeDescription),
-                selection: $selectedTheme
-            ) {
+    private func appearanceSettings(settings: SettingsManager) -> some View {
+        @Bindable var settings = settings
+        return Section(settings.text(.appearance)) {
+            Picker(selection: $settings.theme) {
                 ForEach(ThemeMode.allCases, id: \.self) { theme in
                     Text(themeTitle(theme))
                         .tag(theme)
                 }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.text(.interfaceTheme))
+                    Text(settings.text(.themeDescription))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            SettingsPickerRow(
-                title: settings.text(.language),
-                description: settings.text(.languageDescription),
-                selection: $selectedLanguage
-            ) {
+            Picker(selection: $settings.language) {
                 ForEach([AppLanguage.system, .chinese, .english], id: \.self) { language in
                     Text(languageTitle(language))
                         .tag(language)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.text(.language))
+                    Text(settings.text(.languageDescription))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
         }
     }
 
-    private var playbackSettings: some View {
-        Section(settings.text(.playbackPage)) {
-            SettingsPickerRow(
-                title: settings.text(.lyricsPresentation),
-                description: settings.text(.lyricsPresentationDescription),
-                selection: $selectedLyricsPresentationMode
-            ) {
+    private func playbackSettings(settings: SettingsManager) -> some View {
+        @Bindable var settings = settings
+        return Section(settings.text(.playbackPage)) {
+            Picker(selection: $settings.lyricsPresentationMode) {
                 ForEach(LyricsPresentationMode.allCases, id: \.self) { mode in
                     Text(lyricsPresentationModeTitle(mode))
                         .tag(mode)
                 }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.text(.lyricsPresentation))
+                    Text(settings.text(.lyricsPresentationDescription))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
-            SettingsToggleRow(
-                title: settings.text(.lyricsBlurEffect),
-                description: settings.text(.lyricsBlurDescription),
-                isOn: $lyricsBlurEnabled
-            )
+            Toggle(isOn: $settings.lyricsBlurEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.text(.lyricsBlurEffect))
+                    Text(settings.text(.lyricsBlurDescription))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
@@ -175,25 +185,26 @@ struct LibrarySettingsView: View {
         }
     }
 
-    private var mcpSettings: some View {
-        Section(settings.text(.mcpSection)) {
-            SettingsToggleRow(
-                title: settings.text(.mcpEnable),
-                description: settings.text(.mcpDescription),
-                isOn: Binding(
-                    get: { settings.mcpEnabled },
-                    set: { settings.updateMCPEnabled($0) }
-                )
-            )
+    private func mcpSettings(settings: SettingsManager) -> some View {
+        @Bindable var settings = settings
+        return Section(settings.text(.mcpSection)) {
+            Toggle(isOn: $settings.mcpEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.text(.mcpEnable))
+                    Text(settings.text(.mcpDescription))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
-            SettingsToggleRow(
-                title: settings.text(.mcpRequireToken),
-                description: settings.text(.mcpRequireTokenDescription),
-                isOn: Binding(
-                    get: { settings.mcpRequiresToken },
-                    set: { settings.updateMCPRequiresToken($0) }
-                )
-            )
+            Toggle(isOn: $settings.mcpRequiresToken) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.text(.mcpRequireToken))
+                    Text(settings.text(.mcpRequireTokenDescription))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
@@ -414,7 +425,7 @@ struct LibrarySettingsView: View {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable()
                     .frame(width: 52, height: 52)
-                    .cornerRadius(12)
+                    .clipShape(.rect(cornerRadius: 12))
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(AppConfiguration.displayName)
@@ -440,23 +451,14 @@ struct LibrarySettingsView: View {
         )
     }
 
-    private func addLibrary(url: URL) {
-        let alert = NSAlert()
-        alert.messageText = settings.text(.addMusicLibrary)
-        alert.informativeText = settings.text(.enterLibraryName)
-        alert.addButton(withTitle: settings.text(.add))
-        alert.addButton(withTitle: settings.text(.cancel))
-
-        let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
-        textField.stringValue = url.lastPathComponent
-        textField.setAccessibilityLabel(settings.text(.name))
-        alert.accessoryView = textField
-
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = textField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-
-        musicLibrary.addLibrarySource(name: name, path: newLibraryPath)
+    private func confirmAddLibrary() {
+        let trimmedName = pendingLibraryName.trimmingCharacters(in: .whitespacesAndNewlines)
+        defer {
+            pendingLibraryURL = nil
+            pendingLibraryName = ""
+        }
+        guard let url = pendingLibraryURL, !trimmedName.isEmpty else { return }
+        musicLibrary.addLibrarySource(name: trimmedName, path: url.path)
     }
 
     private func formattedDate(_ date: Date) -> String {
@@ -494,137 +496,6 @@ struct LibrarySettingsView: View {
             return settings.text(.embeddedLyrics)
         case .separateWindow:
             return settings.text(.separateLyricsWindow)
-        }
-    }
-}
-
-private struct SettingsPickerRow<SelectionValue: Hashable, Content: View>: View {
-    let title: String
-    let description: String
-    @Binding var selection: SelectionValue
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            settingsLabel
-
-            Spacer(minLength: 16)
-
-            Picker(title, selection: $selection) {
-                content()
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .fixedSize()
-        }
-    }
-
-    private var settingsLabel: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.body.weight(.semibold))
-
-            Text(description)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
-
-private struct SettingsToggleRow: View {
-    let title: String
-    let description: String
-    @Binding var isOn: Bool
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.body.weight(.semibold))
-
-                Text(description)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            Spacer(minLength: 16)
-
-            Toggle(title, isOn: $isOn)
-                .labelsHidden()
-                .fixedSize()
-        }
-    }
-}
-
-private struct SettingsWindowConfigurator: NSViewRepresentable {
-    func makeNSView(context: Context) -> HostView {
-        HostView()
-    }
-
-    func updateNSView(_ nsView: HostView, context: Context) {
-        nsView.configureSoon()
-    }
-
-    final class HostView: NSView {
-        private weak var configuredWindow: NSWindow?
-        private var frameObservers: [NSObjectProtocol] = []
-
-        deinit {
-            removeFrameObservers()
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            configureSoon()
-        }
-
-        func configureSoon() {
-            DispatchQueue.main.async { [weak self] in
-                self?.configureWindow()
-            }
-        }
-
-        private func configureWindow() {
-            guard let window else { return }
-
-            if configuredWindow !== window {
-                removeFrameObservers()
-                configuredWindow = window
-            }
-
-            window.styleMask.insert(.resizable)
-            window.minSize = NSSize(width: 620, height: 640)
-            observeFrameChanges(for: window)
-        }
-
-        private func observeFrameChanges(for window: NSWindow) {
-            guard frameObservers.isEmpty else { return }
-
-            let center = NotificationCenter.default
-            let notifications: [NSNotification.Name] = [
-                NSWindow.didMoveNotification,
-                NSWindow.didResizeNotification,
-                NSWindow.didEndLiveResizeNotification,
-                NSWindow.willCloseNotification
-            ]
-
-            frameObservers = notifications.map { name in
-                center.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
-                    guard let self, let window, self.configuredWindow === window else { return }
-                    self.saveFrame(for: window)
-                }
-            }
-        }
-
-        private func saveFrame(for window: NSWindow) {
-            WindowFramePersistence.saveFrame(window.frame, for: .settings)
-        }
-
-        private func removeFrameObservers() {
-            frameObservers.forEach(NotificationCenter.default.removeObserver)
-            frameObservers = []
         }
     }
 }

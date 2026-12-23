@@ -22,9 +22,9 @@ struct HomeTopArtistItem: Identifiable, Hashable {
 }
 
 struct HomeExploreAlbumsSection: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
     @Binding var filter: HomeAlbumFilter
@@ -32,8 +32,6 @@ struct HomeExploreAlbumsSection: View {
     let totalAlbumCount: Int
     let contentWidth: CGFloat
     let sideInset: CGFloat
-    let albumArtworkNamespace: Namespace.ID
-    var activeTransitionAlbumID: AlbumSummary.ID? = nil
     let onSelectAlbum: (AlbumSummary) -> Void
     let onBrowseAllAlbums: () -> Void
 
@@ -64,8 +62,6 @@ struct HomeExploreAlbumsSection: View {
                     ForEach(albums) { album in
                         HomeAlbumCard(
                             album: album,
-                            albumArtworkNamespace: albumArtworkNamespace,
-                            enablesArtworkTransition: activeTransitionAlbumID != album.id,
                             onSelect: { onSelectAlbum(album) },
                             onPlay: {
                                 let songs = musicLibrary.songs(forAlbum: album)
@@ -119,13 +115,11 @@ struct HomeExploreAlbumsSection: View {
 }
 
 struct HomeTopArtistsSection: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
 
     let items: [HomeTopArtistItem]
     let contentWidth: CGFloat
     let sideInset: CGFloat
-    let artistArtworkNamespace: Namespace.ID
-    var activeTransitionArtistID: ArtistSummary.ID? = nil
     let onSelectArtist: (ArtistSummary) -> Void
     let onBrowseAllArtists: () -> Void
 
@@ -161,11 +155,6 @@ struct HomeTopArtistsSection: View {
                                 )
                                 .frame(width: 104, height: 104)
                                 .clipShape(Circle())
-                                .homeMatchedGeometryIfEnabled(
-                                    activeTransitionArtistID != item.artist.id,
-                                    id: item.artist.id,
-                                    in: artistArtworkNamespace
-                                )
                                 .shadow(color: .black.opacity(0.20), radius: 10, x: 0, y: 6)
                                 .accessibilityHidden(true)
 
@@ -202,9 +191,9 @@ struct HomeTopArtistsSection: View {
 }
 
 struct HomeQuickPlaylistsSection: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
 
     let mostPlayedSongs: [Song]
     let contentWidth: CGFloat
@@ -423,13 +412,11 @@ private struct HomeHorizontalShelf<Content: View>: View {
 }
 
 private struct HomeAlbumCard: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var isHovered = false
 
     let album: AlbumSummary
-    let albumArtworkNamespace: Namespace.ID
-    let enablesArtworkTransition: Bool
     let onSelect: () -> Void
     let onPlay: () -> Void
     let onShuffle: () -> Void
@@ -446,11 +433,6 @@ private struct HomeAlbumCard: View {
                         path: album.coverPath,
                         cornerRadius: 12,
                         targetSize: CGSize(width: 164, height: 164)
-                    )
-                    .homeMatchedGeometryIfEnabled(
-                        enablesArtworkTransition,
-                        id: album.id,
-                        in: albumArtworkNamespace
                     )
                     .frame(width: 164, height: 164)
                     .shadow(color: .black.opacity(0.20), radius: 12, x: 0, y: 6)
@@ -523,20 +505,5 @@ private struct HomeAlbumCard: View {
     private var subtitle: String {
         let artist = settings.artistName(album.artist)
         return album.year > 0 ? "\(artist) · \(album.year)" : artist
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func homeMatchedGeometryIfEnabled(
-        _ isEnabled: Bool,
-        id: String,
-        in namespace: Namespace.ID
-    ) -> some View {
-        if isEnabled {
-            matchedGeometryEffect(id: id, in: namespace, properties: .frame)
-        } else {
-            self
-        }
     }
 }

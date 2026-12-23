@@ -1,10 +1,9 @@
 import SwiftUI
-import AppKit
 
 struct PlayerBarView: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
     @State private var isQueuePresented = false
     @State private var isVolumePresented = false
     @State private var previousButtonWiggleID = 0
@@ -108,18 +107,20 @@ struct PlayerBarView: View {
                 }
                 .frame(minWidth: infoMinWidth, idealWidth: infoIdealWidth, maxWidth: infoMaxWidth, alignment: .leading)
             }
-            .background {
-                NowPlayingSongContextMenuInstaller(
-                    song: currentSong,
-                    playlists: musicLibrary.playlists,
-                    settings: settings,
-                    onAddToPlaylist: { songs, playlistId in
-                        musicLibrary.addSongsToPlaylist(songs, playlistId: playlistId)
-                    },
-                    onBlockSongs: { ids in
-                        musicLibrary.blockSongs(withIds: ids)
+            .contextMenu {
+                if !musicLibrary.playlists.isEmpty {
+                    Menu(settings.text(.addToPlaylist), systemImage: "music.note.list") {
+                        ForEach(musicLibrary.playlists, id: \.id) { playlist in
+                            Button(playlist.name, systemImage: "music.note.list") {
+                                musicLibrary.addSongsToPlaylist([currentSong], playlistId: playlist.id)
+                            }
+                        }
                     }
-                )
+                    Divider()
+                }
+                Button(settings.text(.blockSong), systemImage: "eye.slash") {
+                    musicLibrary.blockSongs(withIds: [currentSong.id])
+                }
             }
         } else {
             HStack(alignment: .center, spacing: 12) {
@@ -258,64 +259,6 @@ struct PlayerBarView: View {
     }
 }
 
-private struct NowPlayingSongContextMenuInstaller: NSViewRepresentable {
-    let song: Song
-    let playlists: [Playlist]
-    let settings: SettingsManager
-    let onAddToPlaylist: ([Song], UUID) -> Void
-    let onBlockSongs: (Set<Song.ID>) -> Void
-
-    func makeNSView(context: Context) -> MenuInstallerView {
-        MenuInstallerView()
-    }
-
-    func updateNSView(_ nsView: MenuInstallerView, context: Context) {
-        nsView.configure(
-            song: song,
-            playlists: playlists,
-            settings: settings,
-            onAddToPlaylist: onAddToPlaylist,
-            onBlockSongs: onBlockSongs
-        )
-    }
-
-    final class MenuInstallerView: NSView {
-        private var controller: SongContextMenuController?
-        private var installedMenu: NSMenu?
-
-        override func viewDidMoveToSuperview() {
-            super.viewDidMoveToSuperview()
-            installMenu()
-        }
-
-        func configure(
-            song: Song,
-            playlists: [Playlist],
-            settings: SettingsManager,
-            onAddToPlaylist: @escaping ([Song], UUID) -> Void,
-            onBlockSongs: @escaping (Set<Song.ID>) -> Void
-        ) {
-            let controller = SongContextMenuController(
-                songs: [song],
-                playlists: playlists,
-                settings: settings,
-                enabledActions: .nowPlayingActions,
-                onAddToPlaylist: onAddToPlaylist,
-                onBlockSongs: onBlockSongs
-            )
-
-            self.controller = controller
-            installedMenu = controller.makeMenu()
-            installMenu()
-        }
-
-        private func installMenu() {
-            guard let superview else { return }
-            superview.menu = installedMenu
-        }
-    }
-}
-
 private struct FloatingPlayerGlassSurface: ViewModifier {
     private let shape = RoundedRectangle(cornerRadius: 25, style: .continuous)
 
@@ -324,10 +267,6 @@ private struct FloatingPlayerGlassSurface: ViewModifier {
             content
                 .contentShape(shape)
                 .glassEffect(.regular.interactive(), in: shape)
-                .overlay {
-                    shape
-                        .stroke(Color.white.opacity(0.14), lineWidth: 1)
-                }
                 .shadow(color: .black.opacity(0.18), radius: 22, x: 0, y: 14)
         }
     }

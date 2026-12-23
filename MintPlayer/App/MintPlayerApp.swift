@@ -1,25 +1,31 @@
 import SwiftUI
 import AppKit
-import Combine
 
 @main
 struct MintPlayerApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var audioPlayer = AudioPlayer()
-    @StateObject private var musicLibrary = MusicLibrary()
-    @StateObject private var settings = SettingsManager()
+    @State private var audioPlayer: AudioPlayer
+    @State private var musicLibrary: MusicLibrary
+    @State private var settings: SettingsManager
     @State private var isLyricsWindowOpen = false
+
+    init() {
+        let player = AudioPlayer()
+        let library = MusicLibrary()
+        let settings = SettingsManager()
+        _audioPlayer = State(initialValue: player)
+        _musicLibrary = State(initialValue: library)
+        _settings = State(initialValue: settings)
+        appDelegate.configure(audioPlayer: player, musicLibrary: library, settings: settings)
+    }
 
     var body: some Scene {
         WindowGroup {
             MainView(isLyricsWindowOpen: isLyricsWindowOpen)
-                .environmentObject(audioPlayer)
-                .environmentObject(musicLibrary)
-                .environmentObject(settings)
+                .environment(audioPlayer)
+                .environment(musicLibrary)
+                .environment(settings)
                 .preferredColorScheme(settings.preferredColorScheme)
-                .onAppear {
-                    appDelegate.configure(audioPlayer: audioPlayer, musicLibrary: musicLibrary, settings: settings)
-                }
         }
         .windowStyle(.automatic)
         .commands {
@@ -28,15 +34,13 @@ struct MintPlayerApp: App {
 
         Window(settings.text(.lyrics), id: "lyrics") {
             LyricsWindowView()
-                .environmentObject(audioPlayer)
-                .environmentObject(settings)
+                .environment(audioPlayer)
+                .environment(settings)
                 .preferredColorScheme(.dark)
                 .toolbar(removing: .title)
                 .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
-                .onAppear {
-                    isLyricsWindowOpen = true
-                    appDelegate.configure(audioPlayer: audioPlayer, musicLibrary: musicLibrary, settings: settings)
-                }
+                .containerBackground(.clear, for: .window)
+                .onAppear { isLyricsWindowOpen = true }
                 .onDisappear { isLyricsWindowOpen = false }
         }
         .defaultSize(width: 1180, height: 760)
@@ -62,14 +66,11 @@ struct MintPlayerApp: App {
 
         Settings {
             LibrarySettingsView()
-                .environmentObject(audioPlayer)
-                .environmentObject(musicLibrary)
-                .environmentObject(settings)
-                .environmentObject(appDelegate.mcpService)
+                .environment(audioPlayer)
+                .environment(musicLibrary)
+                .environment(settings)
+                .environment(appDelegate.mcpService)
                 .preferredColorScheme(settings.preferredColorScheme)
-                .onAppear {
-                    appDelegate.configure(audioPlayer: audioPlayer, musicLibrary: musicLibrary, settings: settings)
-                }
         }
         .defaultWindowPlacement { _, context in
             let fallbackSize = CGSize(width: 620, height: 640)
@@ -91,20 +92,29 @@ struct MintPlayerApp: App {
 }
 
 private struct PlayerCommands: Commands {
-    @ObservedObject var audioPlayer: AudioPlayer
-    @ObservedObject var musicLibrary: MusicLibrary
-    @ObservedObject var settings: SettingsManager
-    @FocusedValue(\.librarySearchAction) private var searchAction
+    let audioPlayer: AudioPlayer
+    let musicLibrary: MusicLibrary
+    let settings: SettingsManager
+    @FocusedBinding(\.isLibrarySearchFocused) private var isSearchFocused
+    @FocusedBinding(\.isFolderImporterPresented) private var isFolderImporterPresented
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
-            Button(settings.text(.addMusicFolder), action: { MusicFolderImporter.present(for: musicLibrary) })
-                .keyboardShortcut("o", modifiers: [.command, .shift])
+            Button(settings.text(.addMusicFolder)) {
+                if isFolderImporterPresented != nil {
+                    isFolderImporterPresented = true
+                } else {
+                    MusicFolderImporter.present(for: musicLibrary)
+                }
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
         }
         CommandGroup(after: .textEditing) {
-            Button(settings.text(.focusSearch)) { searchAction?() }
-                .keyboardShortcut("f", modifiers: .command)
-                .disabled(searchAction == nil)
+            Button(settings.text(.focusSearch)) {
+                isSearchFocused = true
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .disabled(isSearchFocused == nil)
         }
         CommandMenu(settings.text(.playbackMenu)) {
             Button(settings.text(.playPause), action: audioPlayer.togglePlayPause)
@@ -137,40 +147,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let mcpService = MCPServiceController()
     private weak var audioPlayer: AudioPlayer?
     private weak var musicLibrary: MusicLibrary?
-    private var librarySubscription: AnyCancellable?
-    private var mcpSettingsSubscription: AnyCancellable?
-    private var languageSubscription: AnyCancellable?
+    private var isConfigured = false
     private let mainMenuLocalizer = MainMenuLocalizer()
     private var didRestorePlaybackSession = false
 
     func configure(audioPlayer: AudioPlayer, musicLibrary: MusicLibrary, settings: SettingsManager) {
         self.audioPlayer = audioPlayer
         self.musicLibrary = musicLibrary
-        guard librarySubscription == nil else { return }
+        guard !isConfigured else { return }
+        isConfigured = true
+
         audioPlayer.onPlaybackCounted = { [weak musicLibrary] songID in
             musicLibrary?.recordQualifiedPlayback(for: songID)
         }
-        librarySubscription = musicLibrary.$songs
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self, weak audioPlayer] songs in
-                guard let self, let audioPlayer else { return }
-                audioPlayer.refreshLibrarySongs(songs)
-                if !self.didRestorePlaybackSession, !songs.isEmpty {
-                    audioPlayer.restoreLastSession(from: songs)
-                    self.didRestorePlaybackSession = true
-                }
+
+        let handleSongsChanged: ([Song]) -> Void = { [weak self, weak audioPlayer] songs in
+            guard let self, let audioPlayer else { return }
+            audioPlayer.refreshLibrarySongs(songs)
+            if !self.didRestorePlaybackSession, !songs.isEmpty {
+                audioPlayer.restoreLastSession(from: songs)
+                self.didRestorePlaybackSession = true
             }
+        }
+        musicLibrary.onSongsChanged = handleSongsChanged
+        handleSongsChanged(musicLibrary.songs)
+
         mcpService.configure(audioPlayer: audioPlayer, musicLibrary: musicLibrary, settings: settings)
-        mcpSettingsSubscription = settings.$mcpEnabled.combineLatest(settings.$mcpRequiresToken)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] enabled, requiresToken in
-                self?.mcpService.update(enabled: enabled, requiresToken: requiresToken)
-            }
-        languageSubscription = settings.$language
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] language in
-                self?.mainMenuLocalizer.setLanguage(language.resolved)
-            }
+        settings.onMCPSettingsChanged = { [weak self] enabled, requiresToken in
+            self?.mcpService.update(enabled: enabled, requiresToken: requiresToken)
+        }
+        mcpService.update(enabled: settings.mcpEnabled, requiresToken: settings.mcpRequiresToken)
+
+        settings.onLanguageChanged = { [weak self] language in
+            self?.mainMenuLocalizer.setLanguage(language)
+        }
         mainMenuLocalizer.start(language: settings.effectiveLanguage)
     }
 
@@ -253,7 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 struct PlaybackSpaceKeyHandler: NSViewRepresentable {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
+    @Environment(AudioPlayer.self) private var audioPlayer
 
     func makeCoordinator() -> Coordinator {
         Coordinator()

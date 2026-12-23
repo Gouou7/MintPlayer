@@ -24,7 +24,7 @@ struct PlaylistEditorDraft: Identifiable {
 }
 
 struct PlaylistEditorSheet: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
 
     let draft: PlaylistEditorDraft
     let onCancel: () -> Void
@@ -65,28 +65,19 @@ struct PlaylistEditorSheet: View {
                     .font(.headline)
                     .foregroundStyle(.secondary)
 
-                ZStack(alignment: .topLeading) {
-                    TextEditor(text: $description)
-                        .font(.body)
-                        .accessibilityLabel(settings.text(.description))
-                        .scrollContentBackground(.hidden)
-                        .padding(10)
-
-                    if description.isEmpty {
-                        Text(settings.text(.playlistDescriptionHint))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 18)
-                            .allowsHitTesting(false)
+                TextField(settings.text(.playlistDescriptionHint), text: $description, axis: .vertical)
+                    .lineLimit(8...12)
+                    .font(.body)
+                    .textFieldStyle(.plain)
+                    .accessibilityLabel(settings.text(.description))
+                    .padding(12)
+                    .frame(minHeight: 210, alignment: .topLeading)
+                    .background(Color(.textBackgroundColor).opacity(0.72))
+                    .clipShape(.rect(cornerRadius: 8))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
                     }
-                }
-                .frame(minHeight: 210)
-                .background(Color(.textBackgroundColor).opacity(0.72))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-                }
             }
 
             HStack(spacing: 12) {

@@ -6,8 +6,8 @@ struct HomeLyricsWidget: View {
     var cornerRadius: CGFloat = 20
     var isCompact: Bool = false
 
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
@@ -15,7 +15,7 @@ struct HomeLyricsWidget: View {
     @State private var loadedRequest: LyricsRequest?
 
     var body: some View {
-        LyricsPlaybackFollower(lines: syncedLines, progress: audioPlayer.progress) { activeLineIndex in
+        LyricsPlaybackFollower(lines: syncedLines, player: audioPlayer) { activeLineIndex in
             lyricsButton(activeLineIndex: activeLineIndex)
         }
         .task(id: lyricsRequest) {
@@ -105,15 +105,15 @@ struct HomeLyricsWidget: View {
                     SyncedLyricsView(lines: lines, activeLineIndex: activeLineIndex, style: .widget)
                         .padding(.horizontal, isCompact ? 10 : 16)
                         .padding(.top, topContentInset)
-                        .mask(edgeFade)
+                        .mask { edgeFade }
                 }
             case .plainText(let lines):
                 if lines.isEmpty {
                     message(title: settings.text(.noLyrics), detail: settings.text(.emptyLyrics))
                 } else {
-                    ScrollView(.vertical, showsIndicators: false) {
+                    ScrollView(.vertical) {
                         VStack(alignment: .leading, spacing: isCompact ? 6 : 10) {
-                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            ForEach(lines.enumerated(), id: \.offset) { _, line in
                                 Text(line)
                                     .font(.system(size: isCompact ? 10.5 : 12, weight: .semibold))
                                     .foregroundStyle(lyricsForeground.opacity(0.78))
@@ -122,7 +122,8 @@ struct HomeLyricsWidget: View {
                         }
                         .padding(isCompact ? 10 : 16)
                     }
-                    .mask(edgeFade)
+                    .scrollIndicators(.hidden)
+                    .mask { edgeFade }
                 }
             case .missing:
                 message(title: settings.text(.noLyrics), detail: settings.text(.noLyricsFile))

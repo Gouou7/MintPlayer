@@ -1,9 +1,9 @@
 import SwiftUI
 
 struct HomeUpNextWidget: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
 
     var showsHeader = true
 
@@ -48,7 +48,7 @@ struct HomeUpNextWidget: View {
 
             let visibleSongs = Array(upcomingSongs.prefix(maxVisibleUpcomingSongs))
             VStack(spacing: 0) {
-                ForEach(Array(visibleSongs.enumerated()), id: \.element.id) { index, song in
+                ForEach(visibleSongs.enumerated(), id: \.element.id) { index, song in
                     Button {
                         audioPlayer.play(song: song)
                     } label: {

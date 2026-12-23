@@ -8,12 +8,11 @@ struct ArtworkImage: View {
     var crossfadeChanges = false
     
     @Environment(\.displayScale) private var displayScale
-    @ObservedObject private var artworkStore = ArtworkStore.shared
+    private let artworkStore = ArtworkStore.shared
     @State private var image: NSImage?
     @State private var displayedCacheKey: String?
     @State private var previousImage: NSImage?
     @State private var showsPreviousImage = false
-    @State private var crossfadeGeneration = 0
 
     private let imageTransitionDuration: TimeInterval = 0.28
     
@@ -109,16 +108,9 @@ struct ArtworkImage: View {
 
         guard crossfadeChanges, previousImage != nil else { return }
 
-        crossfadeGeneration += 1
-        let generation = crossfadeGeneration
-
         withAnimation(.easeInOut(duration: imageTransitionDuration)) {
             showsPreviousImage = false
-        }
-
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(imageTransitionDuration * 1_000_000_000))
-            guard crossfadeGeneration == generation else { return }
+        } completion: {
             previousImage = nil
         }
     }
@@ -150,14 +142,15 @@ final class ArtworkCache {
         if let task = inFlight[key] { return await task.value }
 
         let task = Task<NSImage?, Never> {
-            await ArtworkWorkQueue.shared.perform {
-                guard let image = Self.downsampledImage(path: path, pointSize: pointSize, scale: scale) else { return nil }
-                self.cache.setObject(image, forKey: key as NSString, cost: Self.cost(for: image, pointSize: pointSize, scale: scale))
-                return image
+            await ArtworkStore.shared.performImageWork {
+                Self.downsampledImage(path: path, pointSize: pointSize, scale: scale)
             }
         }
         inFlight[key] = task
         let image = await task.value
+        if let image {
+            cache.setObject(image, forKey: key as NSString, cost: Self.cost(for: image, pointSize: pointSize, scale: scale))
+        }
         inFlight[key] = nil
         return image
     }

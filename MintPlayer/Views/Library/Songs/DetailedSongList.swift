@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct DetailedSongList: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
+    @Environment(AudioPlayer.self) private var audioPlayer
 
     let songs: [Song]
     var columnPreferenceScope: NativeSongTableView.ColumnPreferenceScope = .songs

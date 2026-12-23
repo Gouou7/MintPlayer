@@ -2,12 +2,6 @@ import SwiftUI
 import AppKit
 
 enum MintTheme {
-    static var contentBackground: some View {
-        NativeContentBackground()
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
-    }
-
     static let invertedForeground = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
     })
@@ -140,17 +134,4 @@ struct MintContentButtonStyle: ButtonStyle {
                 .padding(-hoverOutset)
         }
     }
-}
-
-private struct NativeContentBackground: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        // The native content material applies wallpaper tinting without a custom color.
-        view.material = .contentBackground
-        view.blendingMode = .behindWindow
-        view.state = .followsWindowActiveState
-        return view
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }

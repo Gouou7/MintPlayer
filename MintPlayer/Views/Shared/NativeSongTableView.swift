@@ -27,8 +27,8 @@ struct NativeSongTableView: NSViewRepresentable {
         }
     }
 
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
 
     let songs: [Song]
     let style: Style
@@ -117,10 +117,12 @@ struct NativeSongTableView: NSViewRepresentable {
     }
 }
 
+@MainActor
 private protocol SongTableInteractionDelegate: AnyObject {
     func selectRowForInteraction(_ row: Int)
 }
 
+@MainActor
 private protocol SongTableHeaderMenuProvider: AnyObject {
     func columnVisibilityMenu() -> NSMenu?
 }
@@ -501,6 +503,7 @@ private enum NativeSongTableMetrics {
 }
 
 extension NativeSongTableView {
+    @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, SongTableInteractionDelegate, SongTableHeaderMenuProvider {
         var parent: NativeSongTableView
         fileprivate weak var tableView: InteractiveSongTableView?
@@ -610,11 +613,14 @@ extension NativeSongTableView {
                     object: clipView,
                     queue: .main
                 ) { [weak self] _ in
-                    self?.resizeColumnsToFit()
-                    if let scrollView = self?.tableView?.enclosingScrollView {
-                        self?.configureContentInsets(scrollView)
+                    guard let self else { return }
+                    MainActor.assumeIsolated {
+                        self.resizeColumnsToFit()
+                        if let scrollView = self.tableView?.enclosingScrollView {
+                            self.configureContentInsets(scrollView)
+                        }
+                        self.refreshVisibleRowHover()
                     }
-                    self?.refreshVisibleRowHover()
                 }
                 clipViewObservers.append(observer)
             }
@@ -1309,6 +1315,7 @@ extension NativeSongTableView {
     }
 }
 
+@MainActor
 final class SongContextMenuController: NSObject {
     enum Action: Hashable {
         case play
@@ -1468,11 +1475,6 @@ extension Set where Element == SongContextMenuController.Action {
         .addToPlaylist,
         .showInFinder,
         .removeFromPlaylist,
-        .blockSong
-    ]
-
-    static let nowPlayingActions: Self = [
-        .addToPlaylist,
         .blockSong
     ]
 }

@@ -1,17 +1,19 @@
 import SwiftUI
-import AppKit
+import UniformTypeIdentifiers
 
 struct SidebarView: View {
     @Binding var selection: LibrarySelection
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
 
     @AppStorage(AppConfiguration.userDefaultsKey("sidebar.playlists.isExpanded"), store: AppConfiguration.sharedUserDefaults) private var isPlaylistsExpanded = true
     @AppStorage(AppConfiguration.userDefaultsKey("sidebar.folders.isExpanded"), store: AppConfiguration.sharedUserDefaults) private var isFoldersExpanded = true
     @AppStorage(AppConfiguration.userDefaultsKey("sidebar.library.order"), store: AppConfiguration.sharedUserDefaults) private var libraryOrderStorage = LibrarySidebarItem.allCases.map(\.rawValue).joined(separator: ",")
+
     @State private var playlistEditorDraft: PlaylistEditorDraft?
     @State private var playlistPendingDeletion: Playlist?
     @State private var folderPendingDeletion: MusicLibrarySource?
+    @State private var isFolderImporterPresented = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,108 +22,82 @@ struct SidebarView: View {
                     ForEach(orderedLibraryItems, id: \.self) { item in
                         SidebarRow(
                             title: item.title(language: settings.effectiveLanguage),
-                            systemImage: item.systemImage,
-                            isSelected: selection == item.selection
+                            systemImage: item.systemImage
                         )
-                        .listRowBackground(Color.clear)
                         .tag(item.selection)
                         .moveDisabled(item == .home)
                     }
                     .onMove(perform: moveLibraryItems)
                 }
 
-                Section {
-                    if isPlaylistsExpanded {
-                        if !musicLibrary.favoriteSongs.isEmpty {
-                            SidebarRow(
-                                title: settings.text(.favorites),
-                                systemImage: "heart.fill",
-                                isSelected: selection == .favorites
-                            )
-                            .listRowBackground(Color.clear)
-                            .tag(LibrarySelection.favorites)
-                            .moveDisabled(true)
-                        }
+                Section(isExpanded: $isPlaylistsExpanded) {
+                    if !musicLibrary.favoriteSongs.isEmpty {
+                        SidebarRow(
+                            title: settings.text(.favorites),
+                            systemImage: "heart.fill"
+                        )
+                        .tag(LibrarySelection.favorites)
+                        .moveDisabled(true)
+                    }
 
-                        if musicLibrary.playlists.isEmpty && musicLibrary.favoriteSongs.isEmpty {
-                            emptyRow(settings.text(.noPlaylists))
-                        } else {
-                            ForEach(musicLibrary.playlists, id: \.id) { playlist in
-                                SidebarRow(
-                                    title: playlist.name,
-                                    systemImage: "music.note.list",
-                                    isSelected: selection == .playlist(playlist.id)
-                                )
-                                .listRowBackground(Color.clear)
-                                .tag(LibrarySelection.playlist(playlist.id))
-                                .overlay {
-                                    SidebarContextMenu(items: [
-                                        .init(title: settings.text(.editPlaylist), systemImage: "pencil") {
-                                            editPlaylist(playlist)
-                                        },
-                                        .init(title: settings.text(.deletePlaylist), systemImage: "trash") {
-                                            playlistPendingDeletion = playlist
-                                        }
-                                    ])
+                    if musicLibrary.playlists.isEmpty && musicLibrary.favoriteSongs.isEmpty {
+                        emptyRow(settings.text(.noPlaylists))
+                    } else {
+                        ForEach(musicLibrary.playlists, id: \.id) { playlist in
+                            SidebarRow(
+                                title: playlist.name,
+                                systemImage: "music.note.list"
+                            )
+                            .tag(LibrarySelection.playlist(playlist.id))
+                            .contextMenu {
+                                Button(settings.text(.editPlaylist), systemImage: "pencil") {
+                                    editPlaylist(playlist)
                                 }
-                                .background {
-                                    PlaylistDropDestination(
-                                        playlistId: playlist.id,
-                                        musicLibrary: musicLibrary
-                                    )
-                                }
-                                .onDrop(of: SongDragPayload.acceptedContentTypes, isTargeted: nil) { providers in
-                                    SongDragPayload.loadSongs(from: providers, musicLibrary: musicLibrary) { songs in
-                                        musicLibrary.addSongsToPlaylist(songs, playlistId: playlist.id)
-                                    }
+                                Button(settings.text(.deletePlaylist), systemImage: "trash", role: .destructive) {
+                                    playlistPendingDeletion = playlist
                                 }
                             }
-                            .onMove { source, destination in
-                                musicLibrary.movePlaylists(from: source, to: destination)
+                            .dropDestination(for: DroppedSongTransfer.self) { items, _ in
+                                let songs = resolveDroppedSongs(from: items)
+                                guard !songs.isEmpty else { return false }
+                                return musicLibrary.addSongsToPlaylist(songs, playlistId: playlist.id) != nil
                             }
+                        }
+                        .onMove { source, destination in
+                            musicLibrary.movePlaylists(from: source, to: destination)
                         }
                     }
                 } header: {
-                    CollapsibleSidebarHeader(
+                    sectionHeader(
                         title: settings.text(.playlists),
-                        isExpanded: $isPlaylistsExpanded,
-                        addSystemImage: "plus",
                         addHelp: settings.text(.newPlaylist),
                         addAction: createPlaylist
                     )
                 }
 
-                Section {
-                    if isFoldersExpanded {
-                        if musicLibrary.librarySources.isEmpty {
-                            emptyRow(settings.text(.noFolders))
-                        } else {
-                            ForEach(musicLibrary.librarySources, id: \.id) { source in
-                                SidebarRow(
-                                    title: source.name,
-                                    systemImage: "folder.fill",
-                                    isSelected: selection == .folder(source.id)
-                                )
-                                .listRowBackground(Color.clear)
-                                .tag(LibrarySelection.folder(source.id))
-                                .overlay {
-                                    SidebarContextMenu(items: [
-                                        .init(title: settings.text(.deleteFolder), systemImage: "trash") {
-                                            folderPendingDeletion = source
-                                        }
-                                    ])
+                Section(isExpanded: $isFoldersExpanded) {
+                    if musicLibrary.librarySources.isEmpty {
+                        emptyRow(settings.text(.noFolders))
+                    } else {
+                        ForEach(musicLibrary.librarySources, id: \.id) { source in
+                            SidebarRow(
+                                title: source.name,
+                                systemImage: "folder.fill"
+                            )
+                            .tag(LibrarySelection.folder(source.id))
+                            .contextMenu {
+                                Button(settings.text(.deleteFolder), systemImage: "trash", role: .destructive) {
+                                    folderPendingDeletion = source
                                 }
                             }
                         }
                     }
                 } header: {
-                    CollapsibleSidebarHeader(
+                    sectionHeader(
                         title: settings.text(.foldersSection),
-                        isExpanded: $isFoldersExpanded,
                         isLoading: musicLibrary.isScanning,
-                        addSystemImage: "plus",
                         addHelp: settings.text(.addMusicFolder),
-                        addAction: importFolder
+                        addAction: { isFolderImporterPresented = true }
                     )
                 }
             }
@@ -129,9 +105,13 @@ struct SidebarView: View {
 
             footer
         }
-        .background {
-            SidebarSelectionConfigurator()
-                .frame(width: 0, height: 0)
+        .fileImporter(
+            isPresented: $isFolderImporterPresented,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case .success(let urls) = result else { return }
+            importFolders(urls)
         }
         .sheet(item: $playlistEditorDraft) { draft in
             PlaylistEditorSheet(
@@ -176,30 +156,46 @@ struct SidebarView: View {
         }
     }
 
-    private var footer: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                settingsButton
-
-                Spacer()
+    private func sectionHeader(
+        title: String,
+        isLoading: Bool = false,
+        addHelp: String,
+        addAction: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+            if isLoading {
+                ProgressView()
+                    .controlSize(.mini)
             }
-            .font(.system(size: 18, weight: .semibold))
+            Spacer(minLength: 8)
+            Button(action: addAction) {
+                Label(addHelp, systemImage: "plus")
+                    .labelStyle(.iconOnly)
+            }
             .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
+            .help(addHelp)
+            .accessibilityLabel(addHelp)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
     }
 
-    @ViewBuilder
-    private var settingsButton: some View {
-        SettingsLink {
-            Label(settings.text(.settings), systemImage: "gearshape.fill")
-                .labelStyle(.iconOnly)
+    private var footer: some View {
+        HStack(spacing: 10) {
+            SettingsLink {
+                Label(settings.text(.settings), systemImage: "gearshape.fill")
+                    .labelStyle(.iconOnly)
+            }
+            .controlSize(.large)
+            .foregroundStyle(.secondary)
+            .help(settings.text(.settings))
+
+            Spacer()
         }
-        .controlSize(.large)
+        .font(.system(size: 18, weight: .semibold))
+        .buttonStyle(.borderless)
         .foregroundStyle(.secondary)
-        .help(settings.text(.settings))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
     }
 
     private var orderedLibraryItems: [LibrarySidebarItem] {
@@ -246,22 +242,34 @@ struct SidebarView: View {
 
     private func emptyRow(_ title: String) -> some View {
         Text(title)
-            .font(.headline.weight(.semibold))
+            .font(.subheadline)
             .foregroundStyle(.secondary)
-            .padding(.leading, 36)
-            .padding(.vertical, 7)
     }
 
-    private func importFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = settings.text(.add)
+    private func importFolders(_ urls: [URL]) {
+        var firstAddedSourceID: UUID?
+        for url in urls {
+            musicLibrary.addLibrarySource(name: url.lastPathComponent, path: url.path)
+            if firstAddedSourceID == nil {
+                let targetPath = url.standardizedFileURL.path
+                firstAddedSourceID = musicLibrary.librarySources.first {
+                    URL(fileURLWithPath: $0.path).standardizedFileURL.path == targetPath
+                }?.id
+            }
+        }
+        if let firstAddedSourceID {
+            selection = .folder(firstAddedSourceID)
+        }
+    }
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        musicLibrary.addLibrarySource(name: url.lastPathComponent, path: url.path)
-        selection = .folder(musicLibrary.librarySources.last?.id ?? UUID())
+    private func resolveDroppedSongs(from items: [DroppedSongTransfer]) -> [Song] {
+        var ids: [Song.ID] = []
+        var paths: [String] = []
+        for item in items {
+            ids.append(contentsOf: item.songIDs)
+            paths.append(contentsOf: item.filePaths)
+        }
+        return musicLibrary.songs(matchingIDs: ids, paths: paths)
     }
 
     private func createPlaylist() {
@@ -310,132 +318,6 @@ struct SidebarView: View {
         musicLibrary.removeLibrarySource(id: source.id)
         if selection == .folder(source.id) {
             selection = .songs
-        }
-    }
-}
-
-private struct SidebarContextMenu: NSViewRepresentable {
-    struct Item {
-        let title: String
-        let systemImage: String
-        let action: () -> Void
-    }
-
-    let items: [Item]
-
-    func makeNSView(context: Context) -> MenuView {
-        MenuView()
-    }
-
-    func updateNSView(_ nsView: MenuView, context: Context) {
-        nsView.configure(items: items)
-    }
-
-    static func dismantleNSView(_ nsView: MenuView, coordinator: ()) {
-        nsView.menu = nil
-    }
-
-    final class MenuView: NSView {
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            guard let event = NSApp.currentEvent else { return nil }
-            let isContextClick = event.type == .rightMouseDown
-                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
-            // Ordinary clicks and drag events must keep reaching the SwiftUI sidebar row.
-            return isContextClick ? super.hitTest(point) : nil
-        }
-
-        func configure(items: [Item]) {
-            let menu = NSMenu()
-            menu.autoenablesItems = false
-            for item in items {
-                let menuItem = NSMenuItem(title: item.title, action: #selector(performAction(_:)), keyEquivalent: "")
-                menuItem.target = self
-                menuItem.representedObject = item
-                menuItem.image = NSImage(systemSymbolName: item.systemImage, accessibilityDescription: item.title)
-                menuItem.image?.isTemplate = true
-                if #available(macOS 27.0, *) {
-                    // Invoke the public property through KVC so the project also builds with the macOS 26 SDK.
-                    menuItem.setValue(1, forKey: "preferredImageVisibility")
-                }
-                menu.addItem(menuItem)
-            }
-            self.menu = menu
-        }
-
-        @objc private func performAction(_ sender: NSMenuItem) {
-            (sender.representedObject as? Item)?.action()
-        }
-    }
-}
-
-private struct SidebarSelectionConfigurator: NSViewRepresentable {
-    func makeNSView(context: Context) -> HostView {
-        HostView()
-    }
-
-    func updateNSView(_ nsView: HostView, context: Context) {
-        nsView.disableNativeSelectionHighlight()
-    }
-
-    final class HostView: NSView {
-        private weak var configuredTableView: NSTableView?
-        private var originalSelectionHighlightStyle: NSTableView.SelectionHighlightStyle?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            disableNativeSelectionHighlight()
-        }
-
-        override func layout() {
-            super.layout()
-            disableNativeSelectionHighlight()
-        }
-
-        func disableNativeSelectionHighlight() {
-            guard let tableView = nearestSourceList() else { return }
-
-            if configuredTableView !== tableView {
-                // Restore only when switching lists. Changing the style during teardown reloads SwiftUI rows.
-                restoreNativeSelectionHighlight()
-                configuredTableView = tableView
-                originalSelectionHighlightStyle = tableView.selectionHighlightStyle
-            }
-
-            // Source-list selection uses the app accent; the SwiftUI row draws the Finder-style gray state.
-            if tableView.selectionHighlightStyle != .none {
-                tableView.selectionHighlightStyle = .none
-            }
-        }
-
-        private func restoreNativeSelectionHighlight() {
-            guard let configuredTableView, let originalSelectionHighlightStyle else { return }
-            configuredTableView.selectionHighlightStyle = originalSelectionHighlightStyle
-            self.configuredTableView = nil
-            self.originalSelectionHighlightStyle = nil
-        }
-
-        private func nearestSourceList() -> NSTableView? {
-            var ancestor = superview
-            while let view = ancestor {
-                if let tableView = findSourceList(in: view) {
-                    return tableView
-                }
-                ancestor = view.superview
-            }
-            return nil
-        }
-
-        private func findSourceList(in view: NSView) -> NSTableView? {
-            if let tableView = view as? NSTableView, tableView.effectiveStyle == .sourceList {
-                return tableView
-            }
-
-            for subview in view.subviews {
-                if let tableView = findSourceList(in: subview) {
-                    return tableView
-                }
-            }
-            return nil
         }
     }
 }

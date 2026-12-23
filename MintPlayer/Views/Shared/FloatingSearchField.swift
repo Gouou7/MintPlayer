@@ -1,147 +1,95 @@
 import SwiftUI
-import AppKit
-
-private struct PlayerOverlayPresentationKey: EnvironmentKey {
-    static let defaultValue = false
-}
 
 extension EnvironmentValues {
-    var isPlayerOverlayPresented: Bool {
-        get { self[PlayerOverlayPresentationKey.self] }
-        set { self[PlayerOverlayPresentationKey.self] = newValue }
-    }
-}
-
-private struct LibrarySearchActionKey: FocusedValueKey {
-    typealias Value = () -> Void
+    @Entry var isPlayerOverlayPresented = false
 }
 
 extension FocusedValues {
-    var librarySearchAction: (() -> Void)? {
-        get { self[LibrarySearchActionKey.self] }
-        set { self[LibrarySearchActionKey.self] = newValue }
+    @Entry var isLibrarySearchFocused: Binding<Bool>?
+    @Entry var isFolderImporterPresented: Binding<Bool>?
+}
+
+extension View {
+    func librarySearchable(isEnabled: Bool, text: Binding<String>, prompt: String) -> some View {
+        modifier(LibrarySearchableModifier(isEnabled: isEnabled, text: text, prompt: prompt))
     }
 }
 
-struct NativeToolbarSearchField: View {
+private struct LibrarySearchableModifier: ViewModifier {
+    let isEnabled: Bool
     @Binding var text: String
     let prompt: String
+
     @Environment(\.isPlayerOverlayPresented) private var isPlayerOverlayPresented
+    @State private var draft = ""
+    @State private var isFocused = false
+
+    private var isActive: Bool {
+        isEnabled && !isPlayerOverlayPresented
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if isActive {
+                    ToolbarSearchAnchor(draft: $draft, isFocused: $isFocused, prompt: prompt)
+                        .frame(width: 0, height: 0)
+                }
+            }
+            .focusedSceneValue(\.isLibrarySearchFocused, isActive ? $isFocused : nil)
+            .onAppear {
+                if draft != text {
+                    draft = text
+                }
+            }
+            .onChange(of: text) { _, newValue in
+                if newValue.isEmpty, !draft.isEmpty {
+                    draft = ""
+                }
+            }
+            .task(id: draft) {
+                guard draft != text else { return }
+                if draft.isEmpty {
+                    text = ""
+                    return
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(200))
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled else { return }
+                text = draft
+            }
+    }
+}
+
+private struct ToolbarSearchAnchor: View {
+    @Binding var draft: String
+    @Binding var isFocused: Bool
+    let prompt: String
+
+    @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        NativeSearchField(text: $text, prompt: prompt)
-            .focusedSceneValue(\.librarySearchAction, isPlayerOverlayPresented ? nil : NativeSearchField.focusSearchInKeyWindow)
-    }
-}
-
-private struct NativeSearchField: NSViewRepresentable {
-    private static let searchFields = NSHashTable<NSSearchField>.weakObjects()
-
-    static func focusSearchInKeyWindow() {
-        guard let window = NSApp.keyWindow,
-              let field = searchFields.allObjects.first(where: { $0.window === window && !$0.isHiddenOrHasHiddenAncestor && $0.isEnabled }) else { return }
-        field.selectText(nil)
-    }
-
-    @Binding var text: String
-    let prompt: String
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text)
-    }
-
-    func makeNSView(context: Context) -> NSSearchField {
-        let searchField = NSSearchField()
-        Self.searchFields.add(searchField)
-        searchField.placeholderString = prompt
-        searchField.stringValue = text
-        searchField.target = context.coordinator
-        searchField.action = #selector(Coordinator.searchFieldDidChange(_:))
-        searchField.delegate = context.coordinator
-        searchField.sendsSearchStringImmediately = false
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        searchField.widthAnchor.constraint(equalToConstant: 245).isActive = true
-        return searchField
-    }
-
-    func updateNSView(_ nsView: NSSearchField, context: Context) {
-        context.coordinator.text = $text
-        nsView.placeholderString = prompt
-        if !context.coordinator.isEditing, nsView.stringValue != text {
-            nsView.stringValue = text
-        }
-    }
-
-    static func dismantleNSView(_ nsView: NSSearchField, coordinator: Coordinator) {
-        coordinator.cancelPendingSearch()
-        Self.searchFields.remove(nsView)
-    }
-
-    final class Coordinator: NSObject, NSSearchFieldDelegate {
-        private static let searchDelay: TimeInterval = 0.25
-
-        var text: Binding<String>
-        var isEditing = false
-        private var pendingSearch: DispatchWorkItem?
-
-        init(text: Binding<String>) {
-            self.text = text
-        }
-
-        @objc func searchFieldDidChange(_ sender: NSSearchField) {
-            commitSearchText(from: sender)
-        }
-
-        func controlTextDidChange(_ notification: Notification) {
-            guard let searchField = notification.object as? NSSearchField else { return }
-            guard !hasMarkedText(in: searchField) else { return }
-
-            scheduleSearchTextCommit(from: searchField)
-        }
-
-        func controlTextDidBeginEditing(_ notification: Notification) {
-            isEditing = true
-        }
-
-        func controlTextDidEndEditing(_ notification: Notification) {
-            guard let searchField = notification.object as? NSSearchField else { return }
-            defer { isEditing = false }
-            guard !hasMarkedText(in: searchField) else { return }
-
-            commitSearchText(from: searchField)
-        }
-
-        private func scheduleSearchTextCommit(from searchField: NSSearchField) {
-            pendingSearch?.cancel()
-
-            let searchText = searchField.stringValue
-            let targetText = text
-            let workItem = DispatchWorkItem {
-                targetText.wrappedValue = searchText
+        Color.clear
+            .searchable(text: $draft, placement: .toolbar, prompt: prompt)
+            .searchFocused($fieldFocused)
+            .onChange(of: isFocused) { _, newValue in
+                if fieldFocused != newValue {
+                    fieldFocused = newValue
+                }
             }
-            pendingSearch = workItem
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.searchDelay, execute: workItem)
-        }
-
-        func cancelPendingSearch() {
-            pendingSearch?.cancel()
-            pendingSearch = nil
-        }
-
-        private func commitSearchText(from searchField: NSSearchField) {
-            cancelPendingSearch()
-            text.wrappedValue = searchField.stringValue
-        }
-
-        private func hasMarkedText(in searchField: NSSearchField) -> Bool {
-            guard let editor = searchField.currentEditor() as? NSTextView else { return false }
-            return editor.hasMarkedText()
-        }
+            .onChange(of: fieldFocused) { _, newValue in
+                if isFocused != newValue {
+                    isFocused = newValue
+                }
+            }
     }
 }
 
 struct SongSortButton: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     @Binding var sortOrder: [KeyPathComparator<Song>]
 
     var body: some View {

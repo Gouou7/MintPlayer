@@ -2,6 +2,7 @@ import Foundation
 import MediaPlayer
 import AppKit
 
+@MainActor
 final class NowPlayingService {
     private var remoteCommandTokens: [(command: MPRemoteCommand, token: Any)] = []
     private var artworkTask: Task<Void, Never>?

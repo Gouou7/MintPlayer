@@ -6,32 +6,35 @@ struct PlaybackProgressView: View {
         case lyrics
     }
 
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    @ObservedObject private var progress: PlaybackProgress
     @GestureState private var scrubTime: TimeInterval? = nil
     @State private var isHovering = false
 
-    private let duration: TimeInterval
+    private let player: AudioPlayer
+    private let songID: Song.ID?
     private let style: Style
-    private let onSeek: (TimeInterval) -> Void
 
     init(player: AudioPlayer, songID: Song.ID?, style: Style) {
-        progress = player.progress
-        duration = songID == nil ? 0 : player.duration
+        self.player = player
+        self.songID = songID
         self.style = style
-        onSeek = { time in
-            guard let songID, player.currentSong?.id == songID,
-                  player.duration.isFinite, player.duration > 0 else { return }
-            player.seek(to: time)
-        }
     }
 
+    private var duration: TimeInterval {
+        songID == nil ? 0 : player.duration
+    }
     private var isEnabled: Bool { duration.isFinite && duration > 0 }
     private var range: ClosedRange<TimeInterval> { 0...(isEnabled ? duration : 1) }
     private var displayedTime: TimeInterval {
-        isEnabled ? min(max(scrubTime ?? progress.time, 0), duration) : 0
+        isEnabled ? min(max(scrubTime ?? player.currentTime, 0), duration) : 0
+    }
+
+    private func onSeek(_ time: TimeInterval) {
+        guard let songID, player.currentSong?.id == songID,
+              player.duration.isFinite, player.duration > 0 else { return }
+        player.seek(to: time)
     }
 
     var body: some View {

@@ -1,15 +1,16 @@
 import SwiftUI
 
 struct ArtistsView: View {
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    private enum ArtistRoute: Hashable {
+        case artist(ArtistSummary)
+        case album(AlbumSummary)
+    }
+
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
     @State private var searchText = ""
-    @State private var artistSearchText = ""
-    @State private var albumSearchText = ""
-    @State private var selectedArtist: ArtistSummary?
-    @State private var selectedAlbum: AlbumSummary?
-    @Namespace private var artistArtworkTransitionNamespace
-    @Namespace private var artistAlbumArtworkTransitionNamespace
+    @State private var path: [ArtistRoute] = []
+    @State private var isFolderImporterPresented = false
 
     private var filteredArtists: [ArtistSummary] {
         guard !searchText.isEmpty else {
@@ -22,70 +23,28 @@ struct ArtistsView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            content
-        }
-        .transformPreference(LibraryToolbarPreferenceKey.self) { configuration in
-            if selectedArtist == nil && selectedAlbum == nil {
-                configuration = LibraryToolbarConfiguration(
-                    id: "artists",
-                    searchText: $searchText,
-                    searchPrompt: settings.text(.searchArtists)
-                )
-            }
+        NavigationStack(path: $path) {
+            artistGrid
+                .navigationDestination(for: ArtistRoute.self) { route in
+                    switch route {
+                    case .artist(let artist):
+                        ArtistDetailView(artist: artist) { album in
+                            path.append(.album(album))
+                        }
+                    case .album(let album):
+                        AlbumDetailView(album: album)
+                    }
+                }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: musicLibrary.artistSummaries) { _, artists in
-            guard let selectedArtist else { return }
-            if !artists.contains(where: { $0.id == selectedArtist.id }) {
-                self.selectedArtist = nil
-                selectedAlbum = nil
-                artistSearchText = ""
-                albumSearchText = ""
+            let validIDs = Set(artists.map(\.id))
+            if let firstInvalidIndex = path.firstIndex(where: {
+                if case .artist(let artist) = $0 { return !validIDs.contains(artist.id) }
+                return false
+            }) {
+                path.removeSubrange(firstInvalidIndex...)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        if let selectedAlbum {
-            AlbumDetailView(
-                album: selectedAlbum,
-                searchText: $albumSearchText,
-                artworkTransitionNamespace: artistAlbumArtworkTransitionNamespace,
-                artworkTransitionID: selectedAlbum.id
-            ) {
-                withAnimation(.smooth(duration: 0.32)) {
-                    albumSearchText = ""
-                    self.selectedAlbum = nil
-                }
-            }
-            .zIndex(2)
-        } else if let selectedArtist {
-            ArtistDetailView(
-                artist: selectedArtist,
-                searchText: $artistSearchText,
-                artistArtworkTransitionNamespace: artistArtworkTransitionNamespace,
-                artistArtworkTransitionID: selectedArtist.id,
-                albumArtworkTransitionNamespace: artistAlbumArtworkTransitionNamespace,
-                onBack: {
-                    withAnimation(.smooth(duration: 0.32)) {
-                        artistSearchText = ""
-                        albumSearchText = ""
-                        self.selectedArtist = nil
-                    }
-                },
-                onAlbumSelect: { album in
-                    withAnimation(.smooth(duration: 0.32)) {
-                        albumSearchText = ""
-                        selectedAlbum = album
-                    }
-                }
-            )
-            .zIndex(1)
-        } else {
-            artistGrid
-                .zIndex(0)
         }
     }
 
@@ -93,29 +52,13 @@ struct ArtistsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 if filteredArtists.isEmpty {
-                    EmptyStateView(
-                        title: searchText.isEmpty ? settings.text(.noArtistsYet) : settings.text(.noMatchingArtists),
-                        systemImage: "music.mic",
-                        detail: searchText.isEmpty ? settings.text(.importPrompt) : nil,
-                        actionTitle: searchText.isEmpty ? settings.text(.addMusicFolder) : nil,
-                        action: { MusicFolderImporter.present(for: musicLibrary) }
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 420)
+                    emptyState
+                        .frame(maxWidth: .infinity, minHeight: 420)
                 } else {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 22)], spacing: 28) {
                         ForEach(filteredArtists, id: \.id) { artist in
-                            Button {
-                                withAnimation(.smooth(duration: 0.32)) {
-                                    selectedArtist = artist
-                                    artistSearchText = ""
-                                    albumSearchText = ""
-                                }
-                            } label: {
-                                ArtistTile(
-                                    artist: artist,
-                                    artworkTransitionNamespace: artistArtworkTransitionNamespace,
-                                    artworkTransitionID: artist.id
-                                )
+                            NavigationLink(value: ArtistRoute.artist(artist)) {
+                                ArtistTile(artist: artist)
                             }
                             .buttonStyle(MintContentButtonStyle(cornerRadius: 14))
                         }
@@ -126,21 +69,47 @@ struct ArtistsView: View {
             .padding(.top, 32)
             .padding(.bottom, 132)
         }
+        .librarySearchable(isEnabled: path.isEmpty, text: $searchText, prompt: settings.text(.searchArtists))
+        .fileImporter(
+            isPresented: $isFolderImporterPresented,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: true
+        ) { result in
+            guard case .success(let urls) = result else { return }
+            for url in urls {
+                musicLibrary.addLibrarySource(name: url.lastPathComponent, path: url.path)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if searchText.isEmpty {
+            ContentUnavailableView {
+                Label(settings.text(.noArtistsYet), systemImage: "music.mic")
+            } description: {
+                Text(settings.text(.importPrompt))
+            } actions: {
+                Button(settings.text(.addMusicFolder)) {
+                    isFolderImporterPresented = true
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else {
+            ContentUnavailableView(settings.text(.noMatchingArtists), systemImage: "magnifyingglass")
+        }
     }
 }
 
 private struct ArtistTile: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     let artist: ArtistSummary
-    let artworkTransitionNamespace: Namespace.ID
-    let artworkTransitionID: String
 
     var body: some View {
         VStack(alignment: .center, spacing: 12) {
             ArtworkImage(path: artist.coverPath, cornerRadius: 66, targetSize: CGSize(width: 132, height: 132))
                 .frame(width: 132, height: 132)
                 .clipShape(Circle())
-                .matchedGeometryEffect(id: artworkTransitionID, in: artworkTransitionNamespace, properties: .frame)
                 .shadow(color: .black.opacity(0.2), radius: 12, x: 0, y: 7)
 
             VStack(alignment: .center, spacing: 4) {
@@ -163,16 +132,11 @@ private struct ArtistTile: View {
 }
 
 struct ArtistDetailView: View {
-    @EnvironmentObject private var audioPlayer: AudioPlayer
-    @EnvironmentObject private var musicLibrary: MusicLibrary
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(AudioPlayer.self) private var audioPlayer
+    @Environment(MusicLibrary.self) private var musicLibrary
+    @Environment(SettingsManager.self) private var settings
 
     let artist: ArtistSummary
-    @Binding var searchText: String
-    let artistArtworkTransitionNamespace: Namespace.ID?
-    let artistArtworkTransitionID: String?
-    let albumArtworkTransitionNamespace: Namespace.ID?
-    let onBack: () -> Void
     let onAlbumSelect: (AlbumSummary) -> Void
 
     @State private var selectedSongIDs = Set<Song.ID>()
@@ -186,25 +150,8 @@ struct ArtistDetailView: View {
         musicLibrary.songsForArtistPlayback(artist)
     }
 
-    private var visibleArtistAlbums: [AlbumSummary] {
-        guard !searchText.isEmpty else {
-            return artistAlbums
-        }
-
-        return artistAlbums.filter { album in
-            album.title.localizedCaseInsensitiveContains(searchText) ||
-                (album.year > 0 && "\(album.year)".contains(searchText))
-        }
-    }
-
     private var visibleArtistSongs: [Song] {
-        let filteredSongs = artistSongs.filter { song in
-            searchText.isEmpty ||
-                song.title.localizedCaseInsensitiveContains(searchText) ||
-                song.album.localizedCaseInsensitiveContains(searchText) ||
-                song.displayGenre.localizedCaseInsensitiveContains(searchText)
-        }
-        return filteredSongs.sorted(using: songSortOrder)
+        artistSongs.sorted(using: songSortOrder)
     }
 
     var body: some View {
@@ -212,10 +159,10 @@ struct ArtistDetailView: View {
             VStack(alignment: .leading, spacing: 34) {
                 artistHeader
 
-                if visibleArtistAlbums.isEmpty && visibleArtistSongs.isEmpty {
-                    EmptyStateView(
-                        title: settings.text(.noMatchingArtistMusic),
-                        systemImage: "magnifyingglass"
+                if artistAlbums.isEmpty && visibleArtistSongs.isEmpty {
+                    ContentUnavailableView(
+                        settings.text(.noMatchingArtistMusic),
+                        systemImage: "music.mic"
                     )
                     .frame(maxWidth: .infinity, minHeight: 260)
                 } else {
@@ -228,36 +175,25 @@ struct ArtistDetailView: View {
             .padding(.top, 32)
             .padding(.bottom, 150)
         }
-        .onChange(of: searchText) {
+        .navigationTitle(settings.artistName(artist.name))
+        .onChange(of: visibleArtistSongs) {
             pruneSongSelection()
         }
-        .preference(
-            key: LibraryToolbarPreferenceKey.self,
-            value: LibraryToolbarConfiguration(
-                id: "artist.\(artist.id)",
-                backTitle: settings.text(.back),
-                onBack: onBack
-            )
-        )
     }
 
     @ViewBuilder
     private var artistAlbumsSection: some View {
-        if !visibleArtistAlbums.isEmpty {
+        if !artistAlbums.isEmpty {
             VStack(alignment: .leading, spacing: 16) {
                 Text(settings.text(.albums))
                     .font(.title.bold())
 
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 20)], spacing: 24) {
-                    ForEach(visibleArtistAlbums, id: \.id) { album in
+                    ForEach(artistAlbums, id: \.id) { album in
                         Button {
                             onAlbumSelect(album)
                         } label: {
-                            ArtistAlbumTile(
-                                album: album,
-                                artworkTransitionNamespace: albumArtworkTransitionNamespace,
-                                artworkTransitionID: album.id
-                            )
+                            ArtistAlbumTile(album: album)
                         }
                         .buttonStyle(MintContentButtonStyle())
                     }
@@ -300,10 +236,9 @@ struct ArtistDetailView: View {
             cornerRadius: 82,
             targetSize: CGSize(width: 164, height: 164)
         )
-            .frame(width: 164, height: 164)
-            .clipShape(Circle())
-            .matchedGeometryEffectIfPresent(id: artistArtworkTransitionID, in: artistArtworkTransitionNamespace, properties: .frame)
-            .shadow(color: .black.opacity(0.22), radius: 13, x: 0, y: 7)
+        .frame(width: 164, height: 164)
+        .clipShape(Circle())
+        .shadow(color: .black.opacity(0.22), radius: 13, x: 0, y: 7)
     }
 
     private var artistHeaderInfo: some View {
@@ -344,15 +279,12 @@ struct ArtistDetailView: View {
 }
 
 private struct ArtistAlbumTile: View {
-    @EnvironmentObject private var settings: SettingsManager
+    @Environment(SettingsManager.self) private var settings
     let album: AlbumSummary
-    let artworkTransitionNamespace: Namespace.ID?
-    let artworkTransitionID: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ArtworkImage(path: album.coverPath, cornerRadius: 10, targetSize: CGSize(width: 140, height: 140))
-                .matchedGeometryEffectIfPresent(id: artworkTransitionID, in: artworkTransitionNamespace, properties: .frame)
                 .frame(width: 140, height: 140)
                 .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
             Text(settings.albumName(album.title))
@@ -365,20 +297,5 @@ private struct ArtistAlbumTile: View {
         }
         .frame(width: 140, alignment: .leading)
         .contentShape(Rectangle())
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func matchedGeometryEffectIfPresent(
-        id: String?,
-        in namespace: Namespace.ID?,
-        properties: MatchedGeometryProperties = .frame
-    ) -> some View {
-        if let id, let namespace {
-            matchedGeometryEffect(id: id, in: namespace, properties: properties)
-        } else {
-            self
-        }
     }
 }

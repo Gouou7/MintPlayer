@@ -1,38 +1,46 @@
 import Foundation
 import AVFoundation
+import Observation
 
-class MusicLibrary: ObservableObject {
-    @Published var songs: [Song] = []
-    @Published private(set) var albumSummaries: [AlbumSummary] = []
-    @Published private(set) var artistSummaries: [ArtistSummary] = []
-    @Published var playlists: [Playlist] = []
-    @Published var librarySources: [MusicLibrarySource] = []
-    @Published var blockedSongs: [BlockedSong] = []
-    @Published var lastScanError: String?
-    @Published private(set) var scanProgress: [UUID: Int] = [:]
-    @Published private(set) var sourceErrors: [UUID: String] = [:]
-    @Published private(set) var pendingImports = 0
-    @Published private(set) var importedFileCount = 0
-    private let scanQueue = DispatchQueue(label: "MintPlayer.libraryScan", qos: .userInitiated)
-    private var scanTokens: [UUID: UUID] = [:]
-    private var failedImportURLs: [URL] = []
-    private var lastImportError: String?
+@MainActor
+@Observable
+final class MusicLibrary {
+    var songs: [Song] = [] {
+        didSet { onSongsChanged?(songs) }
+    }
+    private(set) var albumSummaries: [AlbumSummary] = []
+    private(set) var artistSummaries: [ArtistSummary] = []
+    var playlists: [Playlist] = []
+    var librarySources: [MusicLibrarySource] = []
+    var blockedSongs: [BlockedSong] = []
+    var lastScanError: String?
+    private(set) var scanProgress: [UUID: Int] = [:]
+    private(set) var sourceErrors: [UUID: String] = [:]
+    private(set) var pendingImports = 0
+    private(set) var importedFileCount = 0
 
-    private var persistenceStore: LibraryPersistenceStore?
-    private var hasLoadedLibraryState = false
-    private let supportedAudioFileExtensions = Set(["mp3", "m4a", "wav", "aac", "flac", "ogg", "aiff", "aif"])
-    private let artworkStore = ArtworkStore.shared
-    private var persistedArtworkPaths: [Song.ID: String] = [:]
-    private var hasUnsavedLibraryState = false
-    private var artworkMaintenanceTask: Task<Void, Never>?
-    private var attemptedArtworkMigrations = Set<String>()
-    private var isShuttingDown = false
-    private var albumSongIDs: [AlbumSummary.ID: [Song.ID]] = [:]
-    private var artistSongIDs: [ArtistSummary.ID: [Song.ID]] = [:]
-    private var artistAlbumIDs: [ArtistSummary.ID: [AlbumSummary.ID]] = [:]
-    private var songsByID: [Song.ID: Song] = [:]
-    private var albumSummariesByID: [AlbumSummary.ID: AlbumSummary] = [:]
-    private var indexBuildGeneration = 0
+    @ObservationIgnored var onSongsChanged: (([Song]) -> Void)?
+
+    @ObservationIgnored private let scanner = LibraryScanner()
+    @ObservationIgnored private var activeScanTask: Task<Void, Never>?
+    @ObservationIgnored private var scanTokens: [UUID: UUID] = [:]
+    @ObservationIgnored private var failedImportURLs: [URL] = []
+    @ObservationIgnored private var lastImportError: String?
+
+    @ObservationIgnored private var persistenceStore: LibraryPersistenceStore?
+    @ObservationIgnored private var hasLoadedLibraryState = false
+    @ObservationIgnored private let artworkStore = ArtworkStore.shared
+    @ObservationIgnored private var persistedArtworkPaths: [Song.ID: String] = [:]
+    @ObservationIgnored private var hasUnsavedLibraryState = false
+    @ObservationIgnored private var artworkMaintenanceTask: Task<Void, Never>?
+    @ObservationIgnored private var attemptedArtworkMigrations = Set<String>()
+    @ObservationIgnored private var isShuttingDown = false
+    @ObservationIgnored private var albumSongIDs: [AlbumSummary.ID: [Song.ID]] = [:]
+    @ObservationIgnored private var artistSongIDs: [ArtistSummary.ID: [Song.ID]] = [:]
+    @ObservationIgnored private var artistAlbumIDs: [ArtistSummary.ID: [AlbumSummary.ID]] = [:]
+    @ObservationIgnored private var songsByID: [Song.ID: Song] = [:]
+    @ObservationIgnored private var albumSummariesByID: [AlbumSummary.ID: AlbumSummary] = [:]
+    @ObservationIgnored private var indexBuildGeneration = 0
 
     init() {
         loadLibraryState()
@@ -75,61 +83,53 @@ class MusicLibrary: ObservableObject {
         pendingImports += 1
         let sourceSnapshot = librarySources
         let fallbackCovers = artworkPathsByAudioPath()
-        let artworkWork = artworkStore.beginLibraryWork()
-        scanQueue.async {
-            var importedSongs: [Song] = []
-            var failures: [URL: String] = [:]
-            var processed = 0
-            let progress: (Int) -> Void = { count in
-                let delta = count - processed
-                processed = count
-                DispatchQueue.main.async { self.importedFileCount += delta }
+        let previousTask = activeScanTask
+        let scanner = self.scanner
+        let artworkStore = self.artworkStore
+
+        let onProgressDelta: @Sendable (Int) -> Void = { [weak self] delta in
+            Task { @MainActor [weak self] in
+                self?.importedFileCount += delta
             }
-            for url in urls {
-                do {
-                    if self.isDirectory(url) {
-                        let baseCount = processed
-                        let result = try self.scanDirectoryForMusic(at: url, sourceId: nil, fallbackCovers: fallbackCovers) { progress(baseCount + $0) }
-                        importedSongs += result.songs
-                        failures.merge(result.failures) { _, new in new }
-                    } else if self.isSupportedMusicFile(url) {
-                        defer { progress(processed + 1) }
-                        if let song = try autoreleasepool(invoking: {
-                            try self.createSong(from: url, fallbackCoverPath: fallbackCovers[self.standardizedPath(url.path)])
-                        }) { importedSongs.append(song) }
-                    } else {
-                        failures[url] = L10n.current(.unsupportedAudio)
-                    }
-                } catch {
-                    failures[url] = error.localizedDescription
-                }
+        }
+
+        activeScanTask = Task(priority: .userInitiated) { [weak self] in
+            await previousTask?.value
+            let artworkWork = await artworkStore.beginLibraryWork()
+            let outcome = await scanner.importURLs(
+                urls,
+                fallbackCovers: fallbackCovers,
+                artworkStore: artworkStore,
+                onProgressDelta: onProgressDelta
+            )
+            guard let self else {
+                await artworkStore.endLibraryWork(artworkWork)
+                return
             }
-            let completedSongs = importedSongs
-            let completedFailures = failures
-            DispatchQueue.main.async {
-                defer { self.finishArtworkWork(artworkWork) }
-                // Ignore results owned by a folder removed while this import was running.
-                let removedSources = sourceSnapshot.filter { old in !self.librarySources.contains { $0.id == old.id } }
-                let visibleSongs = completedSongs.compactMap { song -> Song? in
-                    guard !removedSources.contains(where: { self.isPath(song.path, inside: $0.path) }) else { return nil }
-                    let source = self.source(containing: song.path)
-                    guard !self.isBlocked(path: song.path, sourceId: source?.id) else { return nil }
-                    return song.assigningLibrarySource(source?.id)
-                }
-                self.mergeSongs(visibleSongs)
-                self.artworkStore.refreshImages()
-                self.pendingImports -= 1
-                let succeededURLs = Set(urls).subtracting(completedFailures.keys)
-                self.failedImportURLs.removeAll { succeededURLs.contains($0) }
-                if !completedFailures.isEmpty {
-                    self.failedImportURLs = Array(Set(self.failedImportURLs + Array(completedFailures.keys)))
-                    let message = Self.failureSummary(completedFailures)
-                    self.lastImportError = message
-                    self.lastScanError = message
-                } else if self.failedImportURLs.isEmpty {
-                    if self.lastScanError == self.lastImportError { self.lastScanError = nil }
-                    self.lastImportError = nil
-                }
+            defer {
+                Task { await self.finishArtworkWork(artworkWork) }
+            }
+            // Ignore results owned by a folder removed while this import was running.
+            let removedSources = sourceSnapshot.filter { old in !self.librarySources.contains { $0.id == old.id } }
+            let visibleSongs = outcome.songs.compactMap { song -> Song? in
+                guard !removedSources.contains(where: { self.isPath(song.path, inside: $0.path) }) else { return nil }
+                let source = self.source(containing: song.path)
+                guard !self.isBlocked(path: song.path, sourceId: source?.id) else { return nil }
+                return song.assigningLibrarySource(source?.id)
+            }
+            self.mergeSongs(visibleSongs)
+            self.artworkStore.refreshImages()
+            self.pendingImports -= 1
+            let succeededURLs = Set(urls).subtracting(outcome.failures.keys)
+            self.failedImportURLs.removeAll { succeededURLs.contains($0) }
+            if !outcome.failures.isEmpty {
+                self.failedImportURLs = Array(Set(self.failedImportURLs + Array(outcome.failures.keys)))
+                let message = Self.failureSummary(outcome.failures)
+                self.lastImportError = message
+                self.lastScanError = message
+            } else if self.failedImportURLs.isEmpty {
+                if self.lastScanError == self.lastImportError { self.lastScanError = nil }
+                self.lastImportError = nil
             }
         }
     }
@@ -189,99 +189,83 @@ class MusicLibrary: ObservableObject {
         sourceErrors[source.id] = nil
 
         let fallbackCovers = artworkPathsByAudioPath()
-        let artworkWork = artworkStore.beginLibraryWork()
+        let previousTask = activeScanTask
+        let scanner = self.scanner
+        let artworkStore = self.artworkStore
 
-        scanQueue.async {
-            let result = Result {
-                try self.scanDirectoryForMusic(at: URL(fileURLWithPath: source.path), sourceId: source.id, fallbackCovers: fallbackCovers) { count in
-                    DispatchQueue.main.async {
-                        guard self.scanTokens[source.id] == token else { return }
-                        self.scanProgress[source.id] = count
-                    }
-                }
+        let onProgress: @Sendable (Int) -> Void = { [weak self] count in
+            Task { @MainActor [weak self] in
+                guard let self, self.scanTokens[source.id] == token else { return }
+                self.scanProgress[source.id] = count
             }
-            DispatchQueue.main.async {
-                defer { self.finishArtworkWork(artworkWork) }
-                guard self.scanTokens[source.id] == token,
-                      let index = self.librarySources.firstIndex(where: { $0.id == source.id }) else { return }
-                self.scanTokens[source.id] = nil
-                self.librarySources[index].isScanning = false
-                switch result {
-                case .success(let scan):
-                    let existingSongs = self.songs.filter { self.isSong($0, from: source) }
-                    let failedPaths = Set(scan.failures.keys.map { self.standardizedPath($0.path) })
-                    // Keep unreadable tracks and their user data; only a complete traversal can remove absent files.
-                    self.songs.removeAll {
-                        self.isSong($0, from: source) && !failedPaths.contains(self.standardizedPath($0.path))
-                    }
-                    let newSongs = scan.songs.compactMap { song -> Song? in
-                        let owner = self.source(containing: song.path) ?? source
-                        guard !self.isBlocked(path: song.path, sourceId: owner.id) else { return nil }
-                        return song.assigningLibrarySource(owner.id)
-                    }
-                    if newSongs.isEmpty {
-                        self.reconcilePlaylistSongs()
-                        self.rebuildAlbumsAndArtists()
-                    } else {
-                        self.mergeSongs(newSongs, existingSongs: existingSongs, shouldSave: false)
-                    }
-                    self.librarySources[index].lastScanned = Date()
-                    if !scan.failures.isEmpty {
-                        let message = Self.failureSummary(scan.failures)
-                        self.sourceErrors[source.id] = message
-                        self.lastScanError = message
-                    }
-                    self.saveLibraryState()
-                    self.artworkStore.refreshImages()
-                case .failure(let error):
-                    let message = L10n.current(.folderScanFailed, source.name, error.localizedDescription)
+        }
+
+        activeScanTask = Task(priority: .userInitiated) { [weak self] in
+            await previousTask?.value
+            let artworkWork = await artworkStore.beginLibraryWork()
+            let result: Result<ScanResult, Error>
+            do {
+                let scan = try await scanner.scanDirectory(
+                    at: URL(fileURLWithPath: source.path),
+                    sourceId: source.id,
+                    fallbackCovers: fallbackCovers,
+                    artworkStore: artworkStore,
+                    progress: onProgress
+                )
+                result = .success(scan)
+            } catch {
+                result = .failure(error)
+            }
+
+            guard let self else {
+                await artworkStore.endLibraryWork(artworkWork)
+                return
+            }
+            defer {
+                Task { await self.finishArtworkWork(artworkWork) }
+            }
+            guard self.scanTokens[source.id] == token,
+                  let index = self.librarySources.firstIndex(where: { $0.id == source.id }) else { return }
+            self.scanTokens[source.id] = nil
+            self.librarySources[index].isScanning = false
+            switch result {
+            case .success(let scan):
+                let existingSongs = self.songs.filter { self.isSong($0, from: source) }
+                let failedPaths = Set(scan.failures.keys.map { self.standardizedPath($0.path) })
+                // Keep unreadable tracks and their user data; only a complete traversal can remove absent files.
+                self.songs.removeAll {
+                    self.isSong($0, from: source) && !failedPaths.contains(self.standardizedPath($0.path))
+                }
+                let newSongs = scan.songs.compactMap { song -> Song? in
+                    let owner = self.source(containing: song.path) ?? source
+                    guard !self.isBlocked(path: song.path, sourceId: owner.id) else { return nil }
+                    return song.assigningLibrarySource(owner.id)
+                }
+                if newSongs.isEmpty {
+                    self.reconcilePlaylistSongs()
+                    self.rebuildAlbumsAndArtists()
+                } else {
+                    self.mergeSongs(newSongs, existingSongs: existingSongs, shouldSave: false)
+                }
+                self.librarySources[index].lastScanned = Date()
+                if !scan.failures.isEmpty {
+                    let message = Self.failureSummary(scan.failures)
                     self.sourceErrors[source.id] = message
                     self.lastScanError = message
                 }
+                self.saveLibraryState()
+                self.artworkStore.refreshImages()
+            case .failure(let error):
+                let message = L10n.current(.folderScanFailed, source.name, error.localizedDescription)
+                self.sourceErrors[source.id] = message
+                self.lastScanError = message
             }
         }
     }
 
-    private struct ScanResult {
+    fileprivate struct ScanResult: Sendable {
         var songs: [Song] = []
         var failures: [URL: String] = [:]
-    }
-
-    private func scanDirectoryForMusic(at directory: URL, sourceId: UUID?, fallbackCovers: [String: String], progress: (Int) -> Void) throws -> ScanResult {
-        let fileManager = FileManager.default
-        guard try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
-              fileManager.isReadableFile(atPath: directory.path) else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-        var traversalError: Error?
-        guard let enumerator = fileManager.enumerator(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants],
-            errorHandler: { _, error in
-                traversalError = error
-                return false
-            }
-        ) else { throw CocoaError(.fileReadUnknown) }
-
-        var result = ScanResult()
-        var count = 0
-        for case let fileURL as URL in enumerator {
-            guard isSupportedMusicFile(fileURL) else { continue }
-            do {
-                guard try fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
-                if let song = try autoreleasepool(invoking: {
-                    try createSong(from: fileURL, librarySourceId: sourceId, fallbackCoverPath: fallbackCovers[standardizedPath(fileURL.path)])
-                }) { result.songs.append(song) }
-            } catch {
-                result.failures[fileURL] = error.localizedDescription
-            }
-            count += 1
-            if count.isMultiple(of: 25) { progress(count) }
-        }
-        progress(count)
-        if let traversalError { throw traversalError }
-        return result
     }
 
     private static func failureSummary(_ failures: [URL: String]) -> String {
@@ -299,67 +283,6 @@ class MusicLibrary: ObservableObject {
                 playlists[index].songEntries.filter { songsByID[$0.songId] != nil }
             )
         }
-    }
-
-    // 从URL创建歌曲对象
-    private func createSong(from url: URL, librarySourceId: UUID? = nil, fallbackCoverPath: String? = nil) throws -> Song? {
-        guard isSupportedMusicFile(url) else { return nil }
-
-        let fileName = url.lastPathComponent
-        var title = fileName.replacingOccurrences(of: ".\(url.pathExtension)", with: "")
-        var artist = Song.unknownArtistName
-        var album = Song.unknownAlbumName
-        var duration: TimeInterval = 0
-        var coverPath: String?
-        var genre: String?
-        var year: Int?
-
-        guard FileManager.default.isReadableFile(atPath: url.path) else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-        let audioFile = try AVAudioFile(forReading: url)
-        let sampleRate = audioFile.processingFormat.sampleRate
-        guard sampleRate > 0 else { throw CocoaError(.fileReadCorruptFile) }
-        duration = Double(audioFile.length) / sampleRate
-
-        let loadedMetadata = metadataItems(for: AVURLAsset(url: url))
-        let metadata = loadedMetadata.items
-        title = stringMetadata(for: [.commonIdentifierTitle], in: metadata) ?? title
-        artist = stringMetadata(for: [.commonIdentifierArtist, .iTunesMetadataArtist, .id3MetadataLeadPerformer], in: metadata) ?? artist
-        album = stringMetadata(for: [.commonIdentifierAlbumName, .iTunesMetadataAlbum, .id3MetadataAlbumTitle], in: metadata) ?? album
-        genre = stringMetadata(for: [.quickTimeMetadataGenre, .iTunesMetadataUserGenre, .id3MetadataContentType], in: metadata)
-        year = yearMetadata(in: metadata)
-        coverPath = artworkPath(for: url, metadata: metadata, fallbackCoverPath: fallbackCoverPath)
-        if coverPath == nil, loadedMetadata.hasReadFailure, let fallbackCoverPath,
-           FileManager.default.isReadableFile(atPath: fallbackCoverPath) {
-            coverPath = fallbackCoverPath
-        }
-
-        // 没有元数据时，使用常见的 Artist/Album/Track 文件夹结构来兜底。
-        let albumFolder = url.deletingLastPathComponent()
-        let artistFolder = albumFolder.deletingLastPathComponent()
-        if album == Song.unknownAlbumName, !albumFolder.lastPathComponent.isEmpty {
-            album = albumFolder.lastPathComponent
-        }
-        if artist == Song.unknownArtistName, artistFolder.path != albumFolder.path, !artistFolder.lastPathComponent.isEmpty {
-            artist = artistFolder.lastPathComponent
-        }
-
-        return Song(
-            title: title,
-            artist: artist,
-            album: album,
-            duration: duration,
-            path: url.path,
-            coverPath: coverPath,
-            genre: genre,
-            year: year,
-            librarySourceId: librarySourceId,
-            trackNumber: numberMetadata(in: metadata, identifiers: [.iTunesMetadataTrackNumber, .id3MetadataTrackNumber], keys: ["TRCK", "TRACKNUMBER"]),
-            discNumber: numberMetadata(in: metadata, identifiers: [.iTunesMetadataDiscNumber, .id3MetadataPartOfASet], keys: ["TPOS", "DISCNUMBER"]),
-            albumArtist: stringMetadata(for: [.iTunesMetadataAlbumArtist, .id3MetadataBand], in: metadata)
-                ?? stringMetadataValue(in: metadata, keys: ["TPE2", "ALBUMARTIST", "ALBUM ARTIST"])
-        )
     }
 
     private func mergeSongs(_ newSongs: [Song], existingSongs: [Song]? = nil, shouldSave: Bool = true) {
@@ -395,10 +318,10 @@ class MusicLibrary: ObservableObject {
         indexBuildGeneration += 1
         let generation = indexBuildGeneration
 
-        DispatchQueue.global(qos: .userInitiated).async {
-            let indexes = Self.buildLibraryIndexes(from: songsSnapshot)
-
-            DispatchQueue.main.async {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let indexes = MusicLibrary.buildLibraryIndexes(from: songsSnapshot)
+            guard let self else { return }
+            await MainActor.run {
                 guard generation == self.indexBuildGeneration else { return }
                 self.albumSummaries = indexes.albumSummaries
                 self.artistSummaries = indexes.artistSummaries
@@ -852,9 +775,9 @@ class MusicLibrary: ObservableObject {
         artworkStore.updateLibraryReferences(paths, allowCleanup: hasLoadedLibraryState && !hasUnsavedLibraryState && !isShuttingDown)
     }
 
-    private func finishArtworkWork(_ id: UUID) {
+    private func finishArtworkWork(_ id: UUID) async {
         updateArtworkReferences()
-        artworkStore.endLibraryWork(id)
+        await artworkStore.endLibraryWork(id)
         artworkStore.scheduleCleanup()
         scheduleArtworkMaintenance()
     }
@@ -876,12 +799,11 @@ class MusicLibrary: ObservableObject {
         }
     }
 
-    @MainActor
     private func migrateArtworkBatch(_ paths: [String]) async {
-        let work = artworkStore.beginLibraryWork()
+        let work = await artworkStore.beginLibraryWork()
         defer {
             updateArtworkReferences()
-            artworkStore.endLibraryWork(work)
+            Task { await artworkStore.endLibraryWork(work) }
         }
         var replacements: [String: String] = [:]
         for path in paths {
@@ -958,7 +880,7 @@ class MusicLibrary: ObservableObject {
         var albumIDSet: Set<AlbumSummary.ID>
     }
 
-    private static func buildLibraryIndexes(from songs: [Song]) -> LibraryIndexes {
+    nonisolated private static func buildLibraryIndexes(from songs: [Song]) -> LibraryIndexes {
         var albumDrafts: [AlbumSummary.ID: AlbumIndexDraft] = [:]
         var artistDrafts: [ArtistSummary.ID: ArtistIndexDraft] = [:]
 
@@ -1049,7 +971,7 @@ class MusicLibrary: ObservableObject {
         )
     }
 
-    private static func albumSummarySort(_ lhs: AlbumSummary, _ rhs: AlbumSummary) -> Bool {
+    nonisolated private static func albumSummarySort(_ lhs: AlbumSummary, _ rhs: AlbumSummary) -> Bool {
         if lhs.title == rhs.title {
             return lhs.artist.localizedCaseInsensitiveCompare(rhs.artist) == .orderedAscending
         }
@@ -1060,15 +982,15 @@ class MusicLibrary: ObservableObject {
         Self.albumSummarySort(lhs, rhs)
     }
 
-    private static func albumSummaryID(title: String, artist: String) -> String {
+    nonisolated private static func albumSummaryID(title: String, artist: String) -> String {
         "\(normalizedIndexKey(artist))\u{1F}\(normalizedIndexKey(title))"
     }
 
-    private static func artistSummaryID(name: String) -> String {
+    nonisolated private static func artistSummaryID(name: String) -> String {
         normalizedIndexKey(name)
     }
 
-    private static func indexedArtistNames(from artist: String) -> [String] {
+    nonisolated private static func indexedArtistNames(from artist: String) -> [String] {
         let names = artist
             .components(separatedBy: ";")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1083,111 +1005,8 @@ class MusicLibrary: ObservableObject {
         return names.filter { seenNames.insert(normalizedIndexKey($0)).inserted }
     }
 
-    private static func normalizedIndexKey(_ value: String) -> String {
+    nonisolated private static func normalizedIndexKey(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-    }
-
-    private func isSupportedMusicFile(_ url: URL) -> Bool {
-        supportedAudioFileExtensions.contains(url.pathExtension.lowercased())
-    }
-
-    private func stringMetadata(for identifiers: [AVMetadataIdentifier], in metadata: [AVMetadataItem]) -> String? {
-        for identifier in identifiers {
-            if let item = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: identifier).first,
-               let value = loadOptionalMetadataValue({ try await item.load(.stringValue) }),
-               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return value
-            }
-        }
-
-        return nil
-    }
-
-    private func stringMetadataValue(in metadata: [AVMetadataItem], keys: [String]) -> String? {
-        for item in metadata {
-            guard let key = item.key as? String, keys.contains(key.uppercased()),
-                  let value = loadOptionalMetadataValue({ try await item.load(.stringValue) }),
-                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
-            return value
-        }
-        return nil
-    }
-
-    private func numberMetadata(in metadata: [AVMetadataItem], identifiers: [AVMetadataIdentifier], keys: [String]) -> Int? {
-        if let value = stringMetadata(for: identifiers, in: metadata) ?? stringMetadataValue(in: metadata, keys: keys),
-           let number = Int(value.split(separator: "/").first?.trimmingCharacters(in: .whitespaces) ?? ""), number > 0 {
-            return number
-        }
-        // iTunes stores track/disc indexes as a big-endian integer pair after two reserved bytes.
-        for item in metadata where item.identifier == .iTunesMetadataTrackNumber || item.identifier == .iTunesMetadataDiscNumber {
-            guard item.identifier.map({ identifiers.contains($0) }) == true else { continue }
-            if let data = loadOptionalMetadataValue({ try await item.load(.dataValue) }), data.count >= 4 {
-                let bytes = Array(data)
-                let number = Int(bytes[2]) << 8 | Int(bytes[3])
-                if number > 0 { return number }
-            }
-        }
-        return nil
-    }
-
-    private func yearMetadata(in metadata: [AVMetadataItem]) -> Int? {
-        let identifiers: [AVMetadataIdentifier] = [
-            .commonIdentifierCreationDate,
-            .iTunesMetadataReleaseDate,
-            .id3MetadataYear
-        ]
-
-        guard let rawValue = stringMetadata(for: identifiers, in: metadata) else {
-            return nil
-        }
-
-        let prefix = rawValue.prefix(4)
-        return Int(prefix)
-    }
-
-    private func artworkPath(for url: URL, metadata: [AVMetadataItem], fallbackCoverPath: String?) -> String? {
-        let artworkItems = metadata.filter { item in
-            item.commonKey == .commonKeyArtwork ||
-                item.identifier == .commonIdentifierArtwork ||
-                item.identifier == .iTunesMetadataCoverArt ||
-                item.identifier == .id3MetadataAttachedPicture
-        }
-
-        for item in artworkItems {
-            if let data = loadOptionalMetadataValue({ try await item.load(.dataValue) }) ?? loadOptionalMetadataValue({ try await item.load(.value) }) as? Data {
-                do { return try artworkStore.cacheEmbeddedArtwork(data) }
-                catch { print("Error caching artwork: \(error)") }
-            }
-        }
-
-        if !artworkItems.isEmpty, let fallbackCoverPath,
-           FileManager.default.isReadableFile(atPath: fallbackCoverPath) {
-            return fallbackCoverPath
-        }
-        return nearbyArtworkPath(for: url)
-    }
-
-    private func nearbyArtworkPath(for url: URL) -> String? {
-        let directory = url.deletingLastPathComponent()
-        let candidateNames = ["cover", "folder", "front", "artwork", "album"]
-        let extensions = ["jpg", "jpeg", "png", "heic", "webp"]
-
-        for name in candidateNames {
-            for fileExtension in extensions {
-                let candidate = directory.appendingPathComponent(name).appendingPathExtension(fileExtension)
-                if FileManager.default.fileExists(atPath: candidate.path) {
-                    return candidate.path
-                }
-            }
-        }
-
-        return nil
-    }
-
-    private func isDirectory(_ url: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-        return isDirectory.boolValue
     }
 
     private func standardizedPath(_ path: String) -> String {
@@ -1218,30 +1037,309 @@ class MusicLibrary: ObservableObject {
     private func blockedKey(path: String, sourceId: UUID) -> String {
         "\(sourceId.uuidString)|\(standardizedPath(path))"
     }
+}
 
-    private func metadataItems(for asset: AVURLAsset) -> (items: [AVMetadataItem], hasReadFailure: Bool) {
-        let commonMetadata = loadMetadataValue { try await asset.load(.commonMetadata) }
-        let metadata = loadMetadataValue { try await asset.load(.metadata) }
+private actor LibraryScanner {
+    private let supportedAudioFileExtensions = Set(["mp3", "m4a", "wav", "aac", "flac", "ogg", "aiff", "aif"])
+
+    func importURLs(
+        _ urls: [URL],
+        fallbackCovers: [String: String],
+        artworkStore: ArtworkStore,
+        onProgressDelta: @escaping @Sendable (Int) -> Void
+    ) async -> MusicLibrary.ScanResult {
+        var importedSongs: [Song] = []
+        var failures: [URL: String] = [:]
+        var processed = 0
+        let reportProgress: (Int) -> Void = { count in
+            let delta = count - processed
+            processed = count
+            if delta > 0 { onProgressDelta(delta) }
+        }
+
+        for url in urls {
+            do {
+                if isDirectory(url) {
+                    let baseCount = processed
+                    let result = try await scanDirectory(
+                        at: url,
+                        sourceId: nil,
+                        fallbackCovers: fallbackCovers,
+                        artworkStore: artworkStore
+                    ) { reportProgress(baseCount + $0) }
+                    importedSongs += result.songs
+                    failures.merge(result.failures) { _, new in new }
+                } else if isSupportedMusicFile(url) {
+                    defer { reportProgress(processed + 1) }
+                    if let song = try await createSong(
+                        from: url,
+                        fallbackCoverPath: fallbackCovers[standardizedPath(url.path)],
+                        artworkStore: artworkStore
+                    ) {
+                        importedSongs.append(song)
+                    }
+                } else {
+                    failures[url] = L10n.current(.unsupportedAudio)
+                }
+            } catch {
+                failures[url] = error.localizedDescription
+            }
+        }
+        return MusicLibrary.ScanResult(songs: importedSongs, failures: failures)
+    }
+
+    func scanDirectory(
+        at directory: URL,
+        sourceId: UUID?,
+        fallbackCovers: [String: String],
+        artworkStore: ArtworkStore,
+        progress: @escaping @Sendable (Int) -> Void
+    ) async throws -> MusicLibrary.ScanResult {
+        let fileManager = FileManager.default
+        guard try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true,
+              fileManager.isReadableFile(atPath: directory.path) else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let candidateURLs = try collectAudioURLs(in: directory, fileManager: fileManager)
+
+        var result = MusicLibrary.ScanResult()
+        var count = 0
+        for fileURL in candidateURLs {
+            do {
+                guard try fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+                if let song = try await createSong(
+                    from: fileURL,
+                    librarySourceId: sourceId,
+                    fallbackCoverPath: fallbackCovers[standardizedPath(fileURL.path)],
+                    artworkStore: artworkStore
+                ) {
+                    result.songs.append(song)
+                }
+            } catch {
+                result.failures[fileURL] = error.localizedDescription
+            }
+            count += 1
+            if count.isMultiple(of: 25) { progress(count) }
+        }
+        progress(count)
+        return result
+    }
+
+    private func collectAudioURLs(in directory: URL, fileManager: FileManager) throws -> [URL] {
+        var traversalError: Error?
+        guard let enumerator = fileManager.enumerator(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, error in
+                traversalError = error
+                return false
+            }
+        ) else { throw CocoaError(.fileReadUnknown) }
+
+        var urls: [URL] = []
+        for case let fileURL as URL in enumerator {
+            if isSupportedMusicFile(fileURL) {
+                urls.append(fileURL)
+            }
+        }
+        if let traversalError { throw traversalError }
+        return urls
+    }
+
+    private func createSong(
+        from url: URL,
+        librarySourceId: UUID? = nil,
+        fallbackCoverPath: String? = nil,
+        artworkStore: ArtworkStore
+    ) async throws -> Song? {
+        guard isSupportedMusicFile(url) else { return nil }
+
+        let fileName = url.lastPathComponent
+        var title = fileName.replacingOccurrences(of: ".\(url.pathExtension)", with: "")
+        var artist = Song.unknownArtistName
+        var album = Song.unknownAlbumName
+        var duration: TimeInterval = 0
+        var coverPath: String?
+        var genre: String?
+        var year: Int?
+
+        guard FileManager.default.isReadableFile(atPath: url.path) else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let audioFile = try AVAudioFile(forReading: url)
+        let sampleRate = audioFile.processingFormat.sampleRate
+        guard sampleRate > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        duration = Double(audioFile.length) / sampleRate
+
+        let loadedMetadata = await metadataItems(for: AVURLAsset(url: url))
+        let metadata = loadedMetadata.items
+        title = await stringMetadata(for: [.commonIdentifierTitle], in: metadata) ?? title
+        artist = await stringMetadata(for: [.commonIdentifierArtist, .iTunesMetadataArtist, .id3MetadataLeadPerformer], in: metadata) ?? artist
+        album = await stringMetadata(for: [.commonIdentifierAlbumName, .iTunesMetadataAlbum, .id3MetadataAlbumTitle], in: metadata) ?? album
+        genre = await stringMetadata(for: [.quickTimeMetadataGenre, .iTunesMetadataUserGenre, .id3MetadataContentType], in: metadata)
+        year = await yearMetadata(in: metadata)
+        coverPath = await artworkPath(for: url, metadata: metadata, fallbackCoverPath: fallbackCoverPath, artworkStore: artworkStore)
+        if coverPath == nil, loadedMetadata.hasReadFailure, let fallbackCoverPath,
+           FileManager.default.isReadableFile(atPath: fallbackCoverPath) {
+            coverPath = fallbackCoverPath
+        }
+
+        // 没有元数据时，使用常见的 Artist/Album/Track 文件夹结构来兜底。
+        let albumFolder = url.deletingLastPathComponent()
+        let artistFolder = albumFolder.deletingLastPathComponent()
+        if album == Song.unknownAlbumName, !albumFolder.lastPathComponent.isEmpty {
+            album = albumFolder.lastPathComponent
+        }
+        if artist == Song.unknownArtistName, artistFolder.path != albumFolder.path, !artistFolder.lastPathComponent.isEmpty {
+            artist = artistFolder.lastPathComponent
+        }
+
+        let trackNumber = await numberMetadata(in: metadata, identifiers: [.iTunesMetadataTrackNumber, .id3MetadataTrackNumber], keys: ["TRCK", "TRACKNUMBER"])
+        let discNumber = await numberMetadata(in: metadata, identifiers: [.iTunesMetadataDiscNumber, .id3MetadataPartOfASet], keys: ["TPOS", "DISCNUMBER"])
+        let albumArtist = await stringMetadata(for: [.iTunesMetadataAlbumArtist, .id3MetadataBand], in: metadata)
+        let fallbackAlbumArtist = if albumArtist == nil {
+            await stringMetadataValue(in: metadata, keys: ["TPE2", "ALBUMARTIST", "ALBUM ARTIST"])
+        } else {
+            String?.none
+        }
+
+        return Song(
+            title: title,
+            artist: artist,
+            album: album,
+            duration: duration,
+            path: url.path,
+            coverPath: coverPath,
+            genre: genre,
+            year: year,
+            librarySourceId: librarySourceId,
+            trackNumber: trackNumber,
+            discNumber: discNumber,
+            albumArtist: albumArtist ?? fallbackAlbumArtist
+        )
+    }
+
+    private func metadataItems(for asset: AVURLAsset) async -> (items: [AVMetadataItem], hasReadFailure: Bool) {
+        let commonMetadata = try? await asset.load(.commonMetadata)
+        let metadata = try? await asset.load(.metadata)
         return ((commonMetadata ?? []) + (metadata ?? []), commonMetadata == nil || metadata == nil)
     }
 
-    private func loadMetadataValue<T>(_ operation: @escaping () async throws -> T) -> T? {
-        let semaphore = DispatchSemaphore(value: 0)
-        var loadedValue: T?
-
-        Task {
-            loadedValue = try? await operation()
-            semaphore.signal()
+    private func stringMetadata(for identifiers: [AVMetadataIdentifier], in metadata: [AVMetadataItem]) async -> String? {
+        for identifier in identifiers {
+            if let item = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: identifier).first,
+               let value = try? await item.load(.stringValue),
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return value
+            }
         }
-
-        semaphore.wait()
-        return loadedValue
+        return nil
     }
 
-    private func loadOptionalMetadataValue<T>(_ operation: @escaping () async throws -> T?) -> T? {
-        guard let loadedValue = loadMetadataValue(operation) else {
+    private func stringMetadataValue(in metadata: [AVMetadataItem], keys: [String]) async -> String? {
+        for item in metadata {
+            guard let key = item.key as? String, keys.contains(key.uppercased()),
+                  let value = try? await item.load(.stringValue),
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            return value
+        }
+        return nil
+    }
+
+    private func numberMetadata(in metadata: [AVMetadataItem], identifiers: [AVMetadataIdentifier], keys: [String]) async -> Int? {
+        let primary = await stringMetadata(for: identifiers, in: metadata)
+        let fallback = if primary == nil {
+            await stringMetadataValue(in: metadata, keys: keys)
+        } else {
+            String?.none
+        }
+        if let value = primary ?? fallback,
+           let number = Int(value.split(separator: "/").first?.trimmingCharacters(in: .whitespaces) ?? ""), number > 0 {
+            return number
+        }
+        // iTunes stores track/disc indexes as a big-endian integer pair after two reserved bytes.
+        for item in metadata where item.identifier == .iTunesMetadataTrackNumber || item.identifier == .iTunesMetadataDiscNumber {
+            guard item.identifier.map({ identifiers.contains($0) }) == true else { continue }
+            if let data = try? await item.load(.dataValue), data.count >= 4 {
+                let bytes = Array(data)
+                let number = Int(bytes[2]) << 8 | Int(bytes[3])
+                if number > 0 { return number }
+            }
+        }
+        return nil
+    }
+
+    private func yearMetadata(in metadata: [AVMetadataItem]) async -> Int? {
+        let identifiers: [AVMetadataIdentifier] = [
+            .commonIdentifierCreationDate,
+            .iTunesMetadataReleaseDate,
+            .id3MetadataYear
+        ]
+        guard let rawValue = await stringMetadata(for: identifiers, in: metadata) else {
             return nil
         }
-        return loadedValue
+        return Int(rawValue.prefix(4))
+    }
+
+    private func artworkPath(
+        for url: URL,
+        metadata: [AVMetadataItem],
+        fallbackCoverPath: String?,
+        artworkStore: ArtworkStore
+    ) async -> String? {
+        let artworkItems = metadata.filter { item in
+            item.commonKey == .commonKeyArtwork ||
+                item.identifier == .commonIdentifierArtwork ||
+                item.identifier == .iTunesMetadataCoverArt ||
+                item.identifier == .id3MetadataAttachedPicture
+        }
+
+        for item in artworkItems {
+            var data = try? await item.load(.dataValue)
+            if data == nil {
+                data = (try? await item.load(.value)) as? Data
+            }
+            if let data {
+                do { return try await artworkStore.cacheEmbeddedArtwork(data) }
+                catch { print("Error caching artwork: \(error)") }
+            }
+        }
+
+        if !artworkItems.isEmpty, let fallbackCoverPath,
+           FileManager.default.isReadableFile(atPath: fallbackCoverPath) {
+            return fallbackCoverPath
+        }
+        return nearbyArtworkPath(for: url)
+    }
+
+    private func nearbyArtworkPath(for url: URL) -> String? {
+        let directory = url.deletingLastPathComponent()
+        let candidateNames = ["cover", "folder", "front", "artwork", "album"]
+        let extensions = ["jpg", "jpeg", "png", "heic", "webp"]
+
+        for name in candidateNames {
+            for fileExtension in extensions {
+                let candidate = directory.appendingPathComponent(name).appendingPathExtension(fileExtension)
+                if FileManager.default.fileExists(atPath: candidate.path) {
+                    return candidate.path
+                }
+            }
+        }
+        return nil
+    }
+
+    private func isSupportedMusicFile(_ url: URL) -> Bool {
+        supportedAudioFileExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    private func isDirectory(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        return isDirectory.boolValue
+    }
+
+    private func standardizedPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
     }
 }
