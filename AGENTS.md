@@ -64,7 +64,7 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 
 ### 资料库、搜索与窗口
 
-- 保留原生 `NavigationSplitView` 侧栏和 Liquid Glass 行为（使用系统原生选中高亮、`.contextMenu` 和 `.dropDestination`，侧栏折叠状态通过 `@SceneStorage` 按窗口保存；分组头使用固定槽位的 `CollapsibleSidebarHeader`，避免 `Section(isExpanded:)` 悬停插入箭头引起 `+` 按钮跳动与贴边）。居中的悬浮播放器栏必须拦截点击，不能让点击穿透到资料库。
+- 保留原生 `NavigationSplitView` 侧栏和 Liquid Glass 行为（使用系统原生选中高亮、`.contextMenu` 和 `.dropDestination`，侧栏折叠状态通过 `@SceneStorage` 按窗口保存；通过 `SidebarSelectionConfigurator` 对 source-list `NSTableView` 设置 `refusesFirstResponder = true` 保持原生中性色选中高亮，不要在视图销毁阶段修改表格；分组头使用固定槽位的 `CollapsibleSidebarHeader`，避免 `Section(isExpanded:)` 悬停插入箭头引起 `+` 按钮跳动与贴边）。居中的悬浮播放器栏必须拦截点击，不能让点击穿透到资料库。
 - 歌曲列表使用 `NativeSongTableView`；保留单选、多选、排序、双击播放、右键菜单、行尾操作、列自定义和拖拽功能。
 - 专辑、艺人和首页详情使用 `ZStack` 下钻并保留列表滚动位置，搭配封面/头像 `matchedGeometryEffect` 位移与页面过渡动画；各页面在 `.toolbar` 中直接声明返回按钮（支持 `⌘[`）。专辑和艺人使用响应式网格；在最小窗口宽度下，每行至少显示四个主要项目。
 - 各页面直接声明各自的 `.toolbar` 和原生 `.searchable(placement: .toolbar)`（通过 `.librarySearchable` + `.searchFocused` + `.task(id:)` 200ms 防抖），在详情页和内嵌歌词期间隐藏搜索框。列表和详情搜索使用不同的绑定。

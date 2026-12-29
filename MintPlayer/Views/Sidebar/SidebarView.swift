@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -109,6 +110,10 @@ struct SidebarView: View {
             .listStyle(.sidebar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 footer
+            }
+            .background {
+                SidebarSelectionConfigurator()
+                    .frame(width: 0, height: 0)
             }
             .fileImporter(
             isPresented: $isFolderImporterPresented,
@@ -381,5 +386,86 @@ private struct CollapsibleSidebarHeader: View {
         .animation(reducesMotion ? nil : .easeInOut(duration: 0.14), value: isHovering)
         .animation(reducesMotion ? nil : .snappy(duration: 0.2), value: isLoading)
         .onHover { isHovering = $0 }
+    }
+}
+
+private struct SidebarSelectionConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> HostView {
+        HostView()
+    }
+
+    func updateNSView(_ nsView: HostView, context: Context) {
+        nsView.configure()
+    }
+
+    final class HostView: NSView {
+        private weak var configuredTableView: NSTableView?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            configure()
+            if window != nil && configuredTableView == nil {
+                DispatchQueue.main.async { [weak self] in
+                    self?.configure()
+                }
+            }
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            configure()
+        }
+
+        override func layout() {
+            super.layout()
+            configure()
+        }
+
+        func configure() {
+            let tableView: NSTableView?
+            if let existing = configuredTableView, existing.window != nil {
+                tableView = existing
+            } else {
+                tableView = nearestSourceList()
+            }
+            guard let tableView else { return }
+            configuredTableView = tableView
+
+            // Refusing first responder keeps AppKit's native unemphasized neutral source-list
+            // highlight instead of the accent-colored focused fill, without mutating the table
+            // view during SwiftUI teardown.
+            if !tableView.refusesFirstResponder {
+                tableView.refusesFirstResponder = true
+            }
+            if let window = tableView.window, window.firstResponder === tableView {
+                window.makeFirstResponder(nil)
+            }
+        }
+
+        private func nearestSourceList() -> NSTableView? {
+            var ancestor = superview
+            while let view = ancestor {
+                if view is NSSplitView {
+                    break
+                }
+                if let tableView = findSourceList(in: view) {
+                    return tableView
+                }
+                ancestor = view.superview
+            }
+            return nil
+        }
+
+        private func findSourceList(in view: NSView) -> NSTableView? {
+            if let tableView = view as? NSTableView, tableView.effectiveStyle == .sourceList {
+                return tableView
+            }
+            for subview in view.subviews {
+                if let tableView = findSourceList(in: subview) {
+                    return tableView
+                }
+            }
+            return nil
+        }
     }
 }

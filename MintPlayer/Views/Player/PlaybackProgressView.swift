@@ -107,6 +107,7 @@ struct PlaybackProgressView: View {
         }
         .frame(height: hitHeight)
         .focusable(isEnabled)
+        .focusEffectDisabled()
         .onMoveCommand { direction in
             switch direction {
             case .left, .down: adjust(by: -5)
