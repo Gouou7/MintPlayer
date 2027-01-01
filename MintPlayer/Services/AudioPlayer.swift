@@ -4,6 +4,12 @@ import Observation
 
 @MainActor
 @Observable
+final class PlaybackClock {
+    fileprivate(set) var elapsed: TimeInterval = 0
+}
+
+@MainActor
+@Observable
 class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     var currentSong: Song? {
         didSet { ArtworkStore.shared.setCurrentArtworkPath(currentSong?.coverPath) }
@@ -12,13 +18,24 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     var isPlaying: Bool = false
     var duration: TimeInterval = 0
     var playbackError: String?
-    var isShuffleEnabled = false
-    var isRepeatEnabled = false
-    private(set) var queue: [Song] = []
+    var isShuffleEnabled = false {
+        didSet { if isShuffleEnabled != oldValue { cancelScheduledTrack() } }
+    }
+    var isRepeatEnabled = false {
+        didSet { if isRepeatEnabled != oldValue { cancelScheduledTrack() } }
+    }
+    private(set) var queue: [Song] = [] {
+        didSet { cancelScheduledTrack() }
+    }
     private(set) var history: [Song] = []
     private(set) var canUndoClearQueue = false
-    private(set) var currentTime: TimeInterval = 0
+    let playbackClock = PlaybackClock()
     private(set) var timelineRevision = 0
+
+    private var currentTime: TimeInterval {
+        get { playbackClock.elapsed }
+        set { playbackClock.elapsed = newValue }
+    }
 
     var preciseCurrentTime: TimeInterval {
         isPlaying ? audioPlayer?.currentTime ?? currentTime : currentTime
@@ -30,6 +47,9 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     @ObservationIgnored private var playbackTimer: Timer?
     @ObservationIgnored private var currentIndex: Int?
     @ObservationIgnored private var sourceQueue: [Song] = []
+    @ObservationIgnored private var deviceTimeline: (start: TimeInterval, end: TimeInterval)?
+    @ObservationIgnored private var nextTrackTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledTrack: ScheduledTrack?
     @ObservationIgnored private let volumeDefaultsKey = AppConfiguration.userDefaultsKey("player.volume")
     @ObservationIgnored private let playbackSessionDefaultsKey = AppConfiguration.userDefaultsKey("player.session")
     @ObservationIgnored private let playbackTimerInterval: TimeInterval = 0.2
@@ -329,9 +349,10 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         updateRemoteCommandAvailability()
     }
 
-    private func start(song: Song) {
+    private func start(song: Song, scheduled: ScheduledTrack? = nil) {
         defer { timelineRevision &+= 1 }
         cancelPendingPause()
+        cancelScheduledTrack()
         updatePlaybackCounting()
         if currentSong?.id != song.id {
             pendingStartTime = nil
@@ -351,33 +372,23 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
         duration = song.duration
         currentTime = min(max(pendingStartTime ?? 0, 0), max(duration, 0))
-        // 加载真实的音频文件
-        let url = URL(fileURLWithPath: song.path)
         do {
-            guard FileManager.default.fileExists(atPath: url.path) else {
-                throw PlaybackFailure.fileMissing
-            }
-            guard FileManager.default.isReadableFile(atPath: url.path) else {
-                throw PlaybackFailure.fileUnreadable
-            }
             audioPlayer = nil
-            let player: AVAudioPlayer
-            do { player = try AVAudioPlayer(contentsOf: url) }
-            catch { throw PlaybackFailure.decodeFailed }
+            let player = try scheduled?.player ?? makePlayer(for: song.path)
             audioPlayer = player
-            audioPlayer?.delegate = self
-            audioPlayer?.volume = volume
-            audioPlayer?.prepareToPlay()
-
-            // 获取真实的歌曲时长
-            duration = audioPlayer?.duration ?? song.duration
-            let startTime = min(max(pendingStartTime ?? 0, 0), max(duration, 0))
-            audioPlayer?.currentTime = startTime
-            currentTime = startTime
+            player.delegate = self
+            player.volume = volume
+            duration = player.duration
+            if let scheduled {
+                deviceTimeline = (scheduled.startTime, scheduled.startTime + duration)
+                currentTime = player.currentTime
+            } else {
+                player.prepareToPlay()
+                player.currentTime = min(max(pendingStartTime ?? 0, 0), max(duration, 0))
+                currentTime = player.currentTime
+                guard playOnDeviceClock(player) else { throw PlaybackFailure.decodeFailed }
+            }
             pendingStartTime = nil
-
-            // 开始播放
-            guard player.play() else { throw PlaybackFailure.decodeFailed }
             isPlaying = true
             startPlaybackCounting(for: song, duration: duration)
             updateNowPlayingInfo()
@@ -385,6 +396,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
             // 启动播放计时器
             startPlaybackTimer()
+            scheduleNextTrackIfNeeded(currentPlayer: player, elapsed: currentTime)
             savePlaybackSession()
 
             print("Playing: \(song.title) by \(song.artist)")
@@ -392,6 +404,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
             print("Error playing song: \(error)")
             playbackError = L10n.current(.playbackFailed, song.title, error.localizedDescription)
             audioPlayer = nil
+            deviceTimeline = nil
             pendingStartTime = nil
             isPlaying = false
             playbackCountingSession = nil
@@ -407,6 +420,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
         currentTime = preciseCurrentTime
         isPlaying = false
+        cancelScheduledTrack()
         timelineRevision &+= 1
         updatePlaybackCounting()
         playbackTimer?.invalidate()
@@ -428,16 +442,18 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
         if let audioPlayer {
             audioPlayer.volume = 0
-            guard audioPlayer.play() else {
+            guard playOnDeviceClock(audioPlayer) else {
                 reportPlaybackFailure()
                 return
             }
             playbackError = nil
             audioPlayer.setVolume(volume, fadeDuration: playbackFadeDuration)
+            currentTime = audioPlayer.currentTime
             isPlaying = true
             timelineRevision &+= 1
             resumePlaybackCounting()
             startPlaybackTimer()
+            scheduleNextTrackIfNeeded(currentPlayer: audioPlayer, elapsed: currentTime)
             updateNowPlayingPlaybackState()
             savePlaybackSession()
             print("Resumed")
@@ -457,6 +473,8 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     // 停止播放
     func stop() {
         cancelPendingPause()
+        cancelScheduledTrack()
+        deviceTimeline = nil
         isPlaying = false
         updatePlaybackCounting()
         audioPlayer?.stop()
@@ -475,7 +493,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         invalidateQueueUndo()
         guard !queue.isEmpty else { return }
 
-        if currentTime > 3, let currentSong {
+        if preciseCurrentTime > 3, let currentSong {
             seek(to: 0)
             if isPlaying {
                 audioPlayer?.play()
@@ -494,26 +512,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
     // 下一曲
     func next() {
-        invalidateQueueUndo()
-        guard !queue.isEmpty else {
-            finishPlayback()
-            return
-        }
-
-        let index = currentIndex ?? queue.firstIndex(where: { $0.id == currentSong?.id }) ?? 0
-
-        guard index < queue.count - 1 else {
-            if isRepeatEnabled {
-                startNextQueueCycle()
-            } else {
-                finishPlayback()
-            }
-            return
-        }
-
-        let nextIndex = index + 1
-        currentIndex = nextIndex
-        start(song: queue[nextIndex])
+        advance(to: nextTrack())
     }
 
     // 切换随机播放
@@ -540,6 +539,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     func setVolume(_ value: Float) {
         let normalizedValue = min(max(value, 0), 1)
         volume = normalizedValue
+        scheduledTrack?.player.volume = normalizedValue
         if isPlaying {
             audioPlayer?.setVolume(normalizedValue, fadeDuration: playbackFadeDuration)
         } else {
@@ -556,6 +556,8 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     // 跳转到指定时间
     func seek(to time: TimeInterval) {
         guard time.isFinite else { return }
+        cancelScheduledTrack()
+        deviceTimeline = nil
         updatePlaybackCounting()
         let normalizedTime = min(max(time, 0), duration)
         audioPlayer?.currentTime = normalizedTime
@@ -564,6 +566,9 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         }
         currentTime = normalizedTime
         timelineRevision &+= 1
+        if isPlaying, let audioPlayer {
+            scheduleNextTrackIfNeeded(currentPlayer: audioPlayer, elapsed: normalizedTime)
+        }
         updateNowPlayingPlaybackState()
         savePlaybackSession()
     }
@@ -571,7 +576,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     // 启动播放计时器
     private func startPlaybackTimer() {
         playbackTimer?.invalidate()
-        playbackTimer = Timer.scheduledTimer(withTimeInterval: playbackTimerInterval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: playbackTimerInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.isPlaying, let player = self.audioPlayer else { return }
                 let updatedTime = player.currentTime
@@ -585,35 +590,49 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
                 if abs(self.currentTime - self.lastSessionElapsedUpdate) >= 5 {
                     self.savePlaybackSession()
-                    self.lastSessionElapsedUpdate = self.currentTime
                 }
 
                 self.updatePlaybackCounting()
+                self.scheduleNextTrackIfNeeded(currentPlayer: player, elapsed: updatedTime)
             }
         }
+        playbackTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor [weak self] in
-            guard let self, self.audioPlayer === player else { return }
+            guard let self, self.audioPlayer === player, self.isPlaying else { return }
             guard flag else {
                 self.reportPlaybackFailure()
                 return
             }
             self.currentTime = self.duration
-            self.next()
+            if let scheduled = self.scheduledTrack,
+               scheduled.player.isPlaying || (0...0.05).contains(scheduled.startTime - player.deviceCurrentTime) {
+                self.scheduledTrack = nil
+                self.advance(to: scheduled.track, scheduled: scheduled)
+            } else {
+                self.next()
+            }
         }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
         Task { @MainActor [weak self] in
-            guard let self, self.audioPlayer === player else { return }
-            self.reportPlaybackFailure()
+            guard let self else { return }
+            if self.audioPlayer === player {
+                self.reportPlaybackFailure()
+            } else if self.scheduledTrack?.player === player {
+                self.cancelScheduledTrack()
+            }
         }
     }
 
     private func reportPlaybackFailure() {
         cancelPendingPause()
+        cancelScheduledTrack()
+        deviceTimeline = nil
         updatePlaybackCounting()
         playbackTimer?.invalidate()
         audioPlayer?.stop()
@@ -668,31 +687,120 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         }
     }
 
-    private func startNextQueueCycle() {
-        guard let currentSong else {
-            finishPlayback()
-            return
-        }
+    private struct NextTrack {
+        let song: Song
+        let index: Int
+        let repeatQueue: [Song]?
 
+        init(song: Song, index: Int, repeatQueue: [Song]? = nil) {
+            self.song = song
+            self.index = index
+            self.repeatQueue = repeatQueue
+        }
+    }
+
+    private struct ScheduledTrack {
+        let track: NextTrack
+        let player: AVAudioPlayer
+        let startTime: TimeInterval
+    }
+
+    private func nextTrack() -> NextTrack? {
+        guard !queue.isEmpty else { return nil }
+        let index = currentIndex ?? queue.firstIndex(where: { $0.id == currentSong?.id }) ?? 0
+        if queue.indices.contains(index + 1) {
+            return NextTrack(song: queue[index + 1], index: index + 1)
+        }
+        guard isRepeatEnabled, let currentSong else { return nil }
+
+        var nextCycle = sourceQueue.isEmpty ? queue : sourceQueue
         if isShuffleEnabled {
-            var nextCycle = (sourceQueue.isEmpty ? queue : sourceQueue).shuffled()
+            nextCycle.shuffle()
             if nextCycle.count > 1,
                nextCycle.first?.id == currentSong.id,
                let differentSongIndex = nextCycle.firstIndex(where: { $0.id != currentSong.id }) {
                 nextCycle.swapAt(0, differentSongIndex)
             }
-            queue = nextCycle
-        } else if !sourceQueue.isEmpty {
-            queue = sourceQueue
         }
+        return nextCycle.first.map { NextTrack(song: $0, index: 0, repeatQueue: nextCycle) }
+    }
 
-        guard let firstSong = queue.first else {
+    private func advance(to track: NextTrack?, scheduled: ScheduledTrack? = nil) {
+        invalidateQueueUndo()
+        guard let track else {
             finishPlayback()
             return
         }
+        if let repeatQueue = track.repeatQueue { queue = repeatQueue }
+        currentIndex = track.index
+        start(song: track.song, scheduled: scheduled)
+    }
 
-        currentIndex = 0
-        start(song: firstSong)
+    private func playOnDeviceClock(_ player: AVAudioPlayer) -> Bool {
+        let start = player.deviceCurrentTime + 0.04
+        let position = player.currentTime
+        if player.play(atTime: start) {
+            deviceTimeline = (start, start + max(player.duration - position, 0))
+            return true
+        }
+        deviceTimeline = nil
+        return player.play()
+    }
+
+    private func scheduleNextTrackIfNeeded(currentPlayer: AVAudioPlayer, elapsed: TimeInterval) {
+        let remaining = currentPlayer.duration - elapsed
+        guard currentPlayer.isPlaying, remaining > 0.03, remaining <= 2 else { return }
+        if let scheduledTrack,
+           abs(currentPlayer.deviceCurrentTime + remaining - scheduledTrack.startTime) > 0.15 {
+            // The output clock can move when the system switches devices.
+            cancelScheduledTrack()
+            deviceTimeline = nil
+        }
+        guard nextTrackTask == nil, let track = nextTrack() else { return }
+
+        nextTrackTask = Task { [weak self, weak currentPlayer] in
+            let nextPlayer = await Self.preparePlayer(for: track.song.path)
+            guard !Task.isCancelled, let self, let currentPlayer,
+                  self.audioPlayer === currentPlayer, self.isPlaying else { return }
+            // Keep the attempted task until the queue or playhead changes, including failed preparations.
+            guard let nextPlayer, nextPlayer.duration > 0.08 else { return }
+            let position = currentPlayer.currentTime
+            let now = currentPlayer.deviceCurrentTime
+            let measuredEnd = now + currentPlayer.duration - position
+            let estimatedEnd = self.deviceTimeline?.end ?? measuredEnd
+            let end = abs(estimatedEnd - measuredEnd) <= 0.12 ? estimatedEnd : measuredEnd
+            guard end.isFinite, end > now + 0.01 else { return }
+            nextPlayer.delegate = self
+            nextPlayer.volume = self.volume
+            guard nextPlayer.play(atTime: end) else { return }
+            self.scheduledTrack = ScheduledTrack(track: track, player: nextPlayer, startTime: end)
+        }
+    }
+
+    private func cancelScheduledTrack() {
+        nextTrackTask?.cancel()
+        nextTrackTask = nil
+        scheduledTrack?.player.stop()
+        scheduledTrack = nil
+    }
+
+    @concurrent
+    private static func preparePlayer(for path: String) async -> AVAudioPlayer? {
+        guard !Task.isCancelled,
+              let player = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: path)),
+              !Task.isCancelled,
+              player.prepareToPlay() else { return nil }
+        return player
+    }
+
+    private func makePlayer(for path: String) throws -> AVAudioPlayer {
+        guard FileManager.default.fileExists(atPath: path) else { throw PlaybackFailure.fileMissing }
+        guard FileManager.default.isReadableFile(atPath: path) else { throw PlaybackFailure.fileUnreadable }
+        do {
+            return try AVAudioPlayer(contentsOf: URL(fileURLWithPath: path))
+        } catch {
+            throw PlaybackFailure.decodeFailed
+        }
     }
 
     private func configureQueue(startingWith song: Song, sourceSongs: [Song], shuffled: Bool) {
@@ -748,6 +856,8 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
     private func finishPlayback() {
         cancelPendingPause()
+        cancelScheduledTrack()
+        deviceTimeline = nil
         isPlaying = false
         updatePlaybackCounting()
         playbackTimer?.invalidate()
@@ -769,7 +879,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
             songID: song.id,
             countedThreshold: threshold,
             accumulatedPlaybackTime: 0,
-            lastStartedAt: Date(),
+            lastStartedAt: playbackCountingStartDate(),
             hasCounted: false
         )
     }
@@ -780,8 +890,15 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
               session.lastStartedAt == nil
         else { return }
 
-        session.lastStartedAt = Date()
+        session.lastStartedAt = playbackCountingStartDate()
         playbackCountingSession = session
+    }
+
+    private func playbackCountingStartDate() -> Date {
+        let now = Date()
+        guard let deviceTimeline, let audioPlayer else { return now }
+        let delay = min(max(deviceTimeline.start - audioPlayer.deviceCurrentTime, 0), 0.05)
+        return now.addingTimeInterval(delay)
     }
 
     private func fadeOutAndPause() {
@@ -812,7 +929,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
         let now = Date()
         session.accumulatedPlaybackTime += max(0, now.timeIntervalSince(lastStartedAt))
-        session.lastStartedAt = isPlaying ? now : nil
+        session.lastStartedAt = isPlaying ? max(now, lastStartedAt) : nil
 
         if session.accumulatedPlaybackTime >= session.countedThreshold {
             session.hasCounted = true
@@ -944,6 +1061,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
 
         if let data = try? JSONEncoder().encode(session) {
             AppConfiguration.sharedUserDefaults.set(data, forKey: playbackSessionDefaultsKey)
+            lastSessionElapsedUpdate = currentTime
         }
     }
 
@@ -958,6 +1076,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     // 清理资源
     isolated deinit {
         cancelPendingPause()
+        cancelScheduledTrack()
         updatePlaybackCounting()
         savePlaybackSession()
         audioPlayer?.stop()

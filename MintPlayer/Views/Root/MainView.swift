@@ -21,6 +21,7 @@ struct MainView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var selection: LibrarySelection = .home
     @State private var embeddedLyricsPhase: EmbeddedLyricsPhase = .closed
+    @State private var lyricsArtworkTransition = LyricsArtworkTransition()
     @State private var isLyricsImmersiveFullScreen = false
     @State private var isFolderImporterPresented = false
 
@@ -40,7 +41,7 @@ struct MainView: View {
                     .safeAreaInset(edge: .top, spacing: 0) { LibraryActivityView() }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                PlayerBarView {
+                PlayerBarView(artworkTransition: reducesMotion ? nil : lyricsArtworkTransition) {
                     showLyrics()
                 }
                 .frame(width: playerBarWidth)
@@ -65,6 +66,7 @@ struct MainView: View {
                 EmbeddedLyricsSlideHost(
                     isPresented: embeddedLyricsPhase != .dismissing,
                     reducesMotion: reducesMotion,
+                    artworkTransition: lyricsArtworkTransition,
                     onPresented: finishPresentingEmbeddedLyrics,
                     onDismissed: finishDismissingEmbeddedLyrics
                 ) {
@@ -127,9 +129,13 @@ struct MainView: View {
             }
         }
         .onChange(of: audioPlayer.currentSong?.id) { _, songID in
+            lyricsArtworkTransition.finish()
             if songID == nil, isLyricsMounted {
                 embeddedLyricsPhase = .closed
             }
+        }
+        .onChange(of: reducesMotion) {
+            if reducesMotion { lyricsArtworkTransition.finish() }
         }
         .onExitCommand(perform: isLyricsMounted ? dismissEmbeddedLyrics : nil)
         .onChange(of: musicLibrary.favoriteSongs.isEmpty) { _, isEmpty in
@@ -145,6 +151,7 @@ struct MainView: View {
             extendsBackgroundIntoSafeArea: false,
             isImmersiveFullScreen: isLyricsImmersiveFullScreen,
             allowsBackgroundAnimation: embeddedLyricsPhase == .presented,
+            artworkTransition: reducesMotion ? nil : lyricsArtworkTransition,
             onClose: dismissEmbeddedLyrics
         )
         .environment(audioPlayer)
@@ -271,12 +278,13 @@ struct MainView: View {
 private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
     let isPresented: Bool
     let reducesMotion: Bool
+    let artworkTransition: LyricsArtworkTransition
     let onPresented: () -> Void
     let onDismissed: () -> Void
     @ViewBuilder let content: () -> Content
 
     func makeNSView(context: Context) -> Viewport {
-        Viewport(frame: .zero)
+        Viewport(artworkTransition: artworkTransition)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Viewport, context: Context) -> CGSize? {
@@ -299,6 +307,7 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
     }
 
     final class Viewport: NSView {
+        private let artworkTransition: LyricsArtworkTransition
         private var hostingView: NSHostingView<Content>?
         private var wantsPresentation = false
         private var targetIsPresented = false
@@ -309,8 +318,9 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
         private var onPresented: (() -> Void)?
         private var onDismissed: (() -> Void)?
 
-        override init(frame: NSRect) {
-            super.init(frame: frame)
+        init(artworkTransition: LyricsArtworkTransition) {
+            self.artworkTransition = artworkTransition
+            super.init(frame: .zero)
             wantsLayer = true
             clipsToBounds = true
             layerContentsRedrawPolicy = .never
@@ -415,6 +425,7 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
             wantsPresentation = false
             onPresented = nil
             onDismissed = nil
+            artworkTransition.finish()
             hostingView?.layer?.shouldRasterize = false
             hostingView?.removeFromSuperview()
             hostingView = nil
@@ -444,6 +455,19 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
             isAnimating = true
             host.setAccessibilityHidden(true)
 
+            let duration: TimeInterval = reducesMotion ? 0.18 : 0.46
+            let timing = CAMediaTimingFunction(controlPoints: 0.28, 0.86, 0.32, 1.0)
+            if !reducesMotion {
+                host.layoutSubtreeIfNeeded()
+                artworkTransition.animate(
+                    in: self,
+                    presenting: isPresented,
+                    destinationOffset: hostOrigin(isPresented: true).y - host.frame.minY,
+                    duration: duration,
+                    timing: timing
+                )
+            }
+
             if let layer = host.layer {
                 layer.shouldRasterize = true
                 layer.rasterizationScale = window?.backingScaleFactor ?? 2
@@ -451,12 +475,11 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
 
             let targetOrigin = hostOrigin(isPresented: isPresented)
             let targetAlpha: CGFloat = isPresented || !reducesMotion ? 1 : 0
-            let duration: TimeInterval = reducesMotion ? 0.18 : 0.46
 
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = duration
                 context.allowsImplicitAnimation = true
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.28, 0.86, 0.32, 1.0)
+                context.timingFunction = timing
                 if host.frame.origin != targetOrigin {
                     host.animator().setFrameOrigin(targetOrigin)
                 }
@@ -467,6 +490,7 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
                 Task { @MainActor [weak self] in
                     guard let self, self.transitionID == id else { return }
                     self.isAnimating = false
+                    self.artworkTransition.finish()
                     self.hostingView?.layer?.shouldRasterize = false
                     self.placeHost(isPresented: isPresented)
                     self.hostingView?.setAccessibilityHidden(!isPresented || !self.wantsPresentation)

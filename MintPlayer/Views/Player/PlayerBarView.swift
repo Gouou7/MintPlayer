@@ -9,6 +9,7 @@ struct PlayerBarView: View {
     @State private var previousButtonWiggleID = 0
     @State private var nextButtonWiggleID = 0
 
+    var artworkTransition: LyricsArtworkTransition?
     var onArtworkClick: () -> Void = {}
 
     private let artworkSize: CGFloat = 38
@@ -237,10 +238,18 @@ struct PlayerBarView: View {
     }
 
     private func artwork(for song: Song) -> some View {
-        Button(action: presentLyrics) {
-            ArtworkImage(path: song.coverPath, cornerRadius: 8, targetSize: CGSize(width: artworkSize, height: artworkSize))
+        let artwork = ArtworkImage(path: song.coverPath, cornerRadius: 8, targetSize: CGSize(width: artworkSize, height: artworkSize))
+        return Button(action: presentLyrics) {
+            artwork
                 .frame(width: artworkSize, height: artworkSize)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background {
+                    if let artworkTransition {
+                        PlayerArtworkAnchor(transition: artworkTransition, artwork: artwork)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
         }
         .buttonStyle(MintContentButtonStyle(cornerRadius: 8, hoverOutset: 0))
         .help(settings.text(.showLyrics))

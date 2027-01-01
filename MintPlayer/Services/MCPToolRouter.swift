@@ -453,7 +453,7 @@ final class MCPToolRouter {
         [
             "current_song": audioPlayer.currentSong.map { MCPTrack($0).value } ?? .null,
             "is_playing": .bool(audioPlayer.isPlaying),
-            "current_time": .double(audioPlayer.currentTime),
+            "current_time": .double(audioPlayer.preciseCurrentTime),
             "duration": .double(audioPlayer.duration),
             "volume": .double(Double(audioPlayer.volume)),
             "shuffle_enabled": .bool(audioPlayer.isShuffleEnabled),

@@ -28,7 +28,7 @@ struct PlaybackProgressView: View {
     private var isEnabled: Bool { duration.isFinite && duration > 0 }
     private var range: ClosedRange<TimeInterval> { 0...(isEnabled ? duration : 1) }
     private var displayedTime: TimeInterval {
-        isEnabled ? min(max(scrubTime ?? player.currentTime, 0), duration) : 0
+        isEnabled ? min(max(scrubTime ?? player.playbackClock.elapsed, 0), duration) : 0
     }
 
     private func onSeek(_ time: TimeInterval) {

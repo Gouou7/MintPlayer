@@ -13,10 +13,10 @@ Mint Player is a native macOS local music player for macOS 26, using the Liquid 
 
 ## Features
 
-- Plays common audio files and scans subfolders recursively when importing folders
+- Plays common audio files with gapless queue transitions and scans subfolders recursively when importing folders
 - Browses tracks by album or artist, and supports custom playlists
 - Favorites or blocks songs, and keeps play counts
-- Shows lyrics inside the main window or in a separate window, with bilingual LRC, scrolling highlights, timing adjustment, and optional animated cover colors
+- Shows lyrics inside the main window or in a separate window, with bilingual LRC, word-by-word highlighting for Enhanced LRC, timing adjustment, and optional animated cover colors
 - Can optionally expose a local MCP server so agents can search the library and control playback
 
 ## Screenshots

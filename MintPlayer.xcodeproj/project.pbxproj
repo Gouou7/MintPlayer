@@ -53,6 +53,7 @@
 		00000000000000000000012A /* MintPlayer/Services/LyricsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000022B /* MintPlayer/Services/LyricsService.swift */; };
 		00000000000000000000012B /* MintPlayer/Views/Player/LyricsOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000022C /* MintPlayer/Views/Player/LyricsOverlayView.swift */; };
 		000000000000000000000149 /* MintPlayer/Views/Player/AnimatedLyricsBackground.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000259 /* MintPlayer/Views/Player/AnimatedLyricsBackground.swift */; };
+		00000000000000000000014A /* MintPlayer/Views/Player/LyricsArtworkTransition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000025A /* MintPlayer/Views/Player/LyricsArtworkTransition.swift */; };
 		00000000000000000000012D /* MintPlayer/Views/Shared/ListPlaybackControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000022E /* MintPlayer/Views/Shared/ListPlaybackControls.swift */; };
 		00000000000000000000012E /* MintPlayer/Services/LibraryPersistenceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00000000000000000000022F /* MintPlayer/Services/LibraryPersistenceStore.swift */; };
 		00000000000000000000012F /* MintPlayer/App/AppConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 000000000000000000000230 /* MintPlayer/App/AppConfiguration.swift */; };
@@ -154,6 +155,7 @@
 		00000000000000000000022B /* MintPlayer/Services/LyricsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MintPlayer/Services/LyricsService.swift; sourceTree = "<group>"; };
 		00000000000000000000022C /* MintPlayer/Views/Player/LyricsOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MintPlayer/Views/Player/LyricsOverlayView.swift; sourceTree = "<group>"; };
 		000000000000000000000259 /* MintPlayer/Views/Player/AnimatedLyricsBackground.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MintPlayer/Views/Player/AnimatedLyricsBackground.swift; sourceTree = "<group>"; };
+		00000000000000000000025A /* MintPlayer/Views/Player/LyricsArtworkTransition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MintPlayer/Views/Player/LyricsArtworkTransition.swift; sourceTree = "<group>"; };
 		00000000000000000000022E /* MintPlayer/Views/Shared/ListPlaybackControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MintPlayer/Views/Shared/ListPlaybackControls.swift; sourceTree = "<group>"; };
 		00000000000000000000022F /* MintPlayer/Services/LibraryPersistenceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MintPlayer/Services/LibraryPersistenceStore.swift; sourceTree = "<group>"; };
 		000000000000000000000230 /* MintPlayer/App/AppConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MintPlayer/App/AppConfiguration.swift; sourceTree = "<group>"; };
@@ -374,6 +376,7 @@
 				00000000000000000000021E /* MintPlayer/Views/Player/QueueView.swift */,
 				00000000000000000000022C /* MintPlayer/Views/Player/LyricsOverlayView.swift */,
 				000000000000000000000259 /* MintPlayer/Views/Player/AnimatedLyricsBackground.swift */,
+				00000000000000000000025A /* MintPlayer/Views/Player/LyricsArtworkTransition.swift */,
 			);
 			name = Player;
 			sourceTree = "<group>";
@@ -583,6 +586,7 @@
 				A27000000000000000000001 /* MintPlayer/Services/ArtworkStore.swift in Sources */,
 				00000000000000000000012B /* MintPlayer/Views/Player/LyricsOverlayView.swift in Sources */,
 				000000000000000000000149 /* MintPlayer/Views/Player/AnimatedLyricsBackground.swift in Sources */,
+				00000000000000000000014A /* MintPlayer/Views/Player/LyricsArtworkTransition.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

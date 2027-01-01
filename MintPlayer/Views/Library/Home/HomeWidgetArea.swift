@@ -239,7 +239,6 @@ private struct HomeListeningWidget: View {
     @Environment(MusicLibrary.self) private var musicLibrary
     @Environment(SettingsManager.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    @State private var pausedTime: TimeInterval = 0
     @AppStorage(
         AppConfiguration.userDefaultsKey("home.listeningWidget.showsLyrics"),
         store: AppConfiguration.sharedUserDefaults
@@ -369,16 +368,6 @@ private struct HomeListeningWidget: View {
                 }
             }
         }
-        .onChange(of: audioPlayer.currentTime) { _, time in
-            if !audioPlayer.isPlaying {
-                pausedTime = time
-            }
-        }
-        .onChange(of: audioPlayer.isPlaying) { _, isPlaying in
-            if !isPlaying {
-                pausedTime = audioPlayer.currentTime
-            }
-        }
     }
 
     private var buttonTitle: String {
@@ -387,6 +376,7 @@ private struct HomeListeningWidget: View {
 
     private var playbackCaption: String {
         if audioPlayer.isPlaying { return settings.text(.nowPlaying) }
+        let pausedTime = audioPlayer.playbackClock.elapsed
         if audioPlayer.currentSong == nil || pausedTime >= audioPlayer.duration { return settings.text(.startListening) }
         let seconds = Int(max(pausedTime, 0))
         let time = String(format: "%d:%02d", seconds / 60, seconds % 60)

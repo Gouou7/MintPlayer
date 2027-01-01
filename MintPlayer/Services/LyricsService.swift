@@ -1,12 +1,18 @@
 import Foundation
 import CoreFoundation
 
+struct LyricWord: Hashable {
+    let time: TimeInterval
+    let text: String
+}
+
 struct LyricLine: Identifiable, Hashable {
     let id: Int
     let time: TimeInterval
     let rawTime: String
     let text: String
     let translation: String?
+    var words: [LyricWord] = []
 
     var isInterlude: Bool { text.isEmpty }
 }
@@ -50,6 +56,13 @@ enum LyricsTextEncoding: String, CaseIterable {
 }
 
 enum LyricsService {
+    private struct TimedText {
+        let time: TimeInterval
+        let rawTime: String
+        let text: String
+        let words: [LyricWord]
+    }
+
     @concurrent
     static func loadLyrics(
         for song: Song,
@@ -124,11 +137,13 @@ enum LyricsService {
             }
         }
         let timestampPattern = #"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]"#
-        guard let timestampRegex = try? NSRegularExpression(pattern: timestampPattern) else {
+        let wordPattern = #"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>"#
+        guard let timestampRegex = try? NSRegularExpression(pattern: timestampPattern),
+              let wordRegex = try? NSRegularExpression(pattern: wordPattern) else {
             return .failed(L10n.current(.lyricsParsingFailed))
         }
         
-        var timedLines: [(time: TimeInterval, rawTime: String, text: String)] = []
+        var timedLines: [TimedText] = []
         var plainLines: [String] = []
         
         for rawLine in lines {
@@ -146,10 +161,12 @@ enum LyricsService {
                 continue
             }
             
-            let text = timestampRegex
+            let content = timestampRegex
                 .stringByReplacingMatches(in: line, range: nsRange, withTemplate: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            
+            let anchor = matches.first.flatMap { timeInterval(from: $0, in: line) }
+            let parsed = parseWords(in: content, regex: wordRegex, lineTime: anchor ?? 0)
+
             for match in matches {
                 guard
                     let time = timeInterval(from: match, in: line),
@@ -157,9 +174,10 @@ enum LyricsService {
                 else {
                     continue
                 }
-                
                 let rawTime = String(line[rawTimeRange])
-                timedLines.append((time, rawTime, text))
+                let shift = time - (anchor ?? time) - fileOffset + timingOffset
+                let words = parsed.words.map { LyricWord(time: $0.time + shift, text: $0.text) }
+                timedLines.append(TimedText(time: time, rawTime: rawTime, text: parsed.text, words: words))
             }
         }
         
@@ -170,10 +188,10 @@ enum LyricsService {
         while index < sorted.count {
             guard !Task.isCancelled else { return .loading }
             let timestamp = sorted[index]
-            var textLines: [String] = []
+            var textLines: [TimedText] = []
             while index < sorted.count, sorted[index].time == timestamp.time {
                 if !sorted[index].text.isEmpty {
-                    textLines.append(sorted[index].text)
+                    textLines.append(sorted[index])
                 }
                 index += 1
             }
@@ -189,12 +207,43 @@ enum LyricsService {
                 id: syncedLines.count,
                 time: time,
                 rawTime: timestamp.rawTime,
-                text: textLines.first ?? "",
-                translation: textLines.count > 1 ? textLines.dropFirst().joined(separator: "\n") : nil
+                text: textLines.first?.text ?? "",
+                translation: textLines.count > 1 ? textLines.dropFirst().map(\.text).joined(separator: "\n") : nil,
+                words: textLines.first?.words ?? []
             ))
         }
 
         return syncedLines.isEmpty ? .plainText(plainLines) : .synced(syncedLines)
+    }
+
+    private static func parseWords(
+        in text: String, regex: NSRegularExpression, lineTime: TimeInterval
+    ) -> (text: String, words: [LyricWord]) {
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard !matches.isEmpty else { return (text, []) }
+
+        var words: [LyricWord] = []
+        var position = text.startIndex
+        var time = lineTime
+        var previousWordTime: TimeInterval?
+        var timesAreOrdered = true
+        for match in matches {
+            guard let range = Range(match.range, in: text),
+                  let nextTime = timeInterval(from: match, in: text) else { continue }
+            if position < range.lowerBound {
+                let start = previousWordTime == nil ? min(time, nextTime) : time
+                words.append(LyricWord(time: start, text: String(text[position..<range.lowerBound])))
+            }
+            if let previousWordTime, nextTime < previousWordTime { timesAreOrdered = false }
+            previousWordTime = nextTime
+            time = nextTime
+            position = range.upperBound
+        }
+        if position < text.endIndex {
+            words.append(LyricWord(time: time, text: String(text[position...])))
+        }
+        let plainText = words.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return (plainText, timesAreOrdered && !plainText.isEmpty ? words : [])
     }
     
     private static func timeInterval(from match: NSTextCheckingResult, in line: String) -> TimeInterval? {

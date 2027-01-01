@@ -12,6 +12,7 @@ struct LyricsOverlayView: View {
     var extendsBackgroundIntoSafeArea = true
     var isImmersiveFullScreen = false
     var allowsBackgroundAnimation = true
+    var artworkTransition: LyricsArtworkTransition?
     let onClose: () -> Void
 
     @Environment(AudioPlayer.self) private var audioPlayer
@@ -195,12 +196,7 @@ struct LyricsOverlayView: View {
 
     private func songInfoContent(artworkSize: CGFloat, verticalSpacing: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: verticalSpacing) {
-            ArtworkImage(
-                path: song.coverPath,
-                cornerRadius: 24,
-                targetSize: CGSize(width: artworkSize, height: artworkSize),
-                crossfadeChanges: true
-            )
+            coverArtwork(size: artworkSize)
                 .shadow(color: .black.opacity(0.22), radius: 24, x: 0, y: 16)
             .frame(width: artworkSize, height: artworkSize)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -240,6 +236,23 @@ struct LyricsOverlayView: View {
             .modifier(ImmersiveControlsVisibility(isHidden: controlsAreHidden))
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func coverArtwork(size: CGFloat) -> some View {
+        let artwork = ArtworkImage(
+            path: song.coverPath,
+            cornerRadius: 24,
+            targetSize: CGSize(width: size, height: size),
+            crossfadeChanges: true
+        )
+        if let artworkTransition {
+            LyricsArtworkSurface(transition: artworkTransition, artwork: artwork)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else {
+            artwork
+        }
     }
 
     private struct LyricsRequest: Hashable {
@@ -992,10 +1005,17 @@ private struct LyricLineRow: View {
     var body: some View {
         let isWidget = style == .widget
         let label = VStack(alignment: .leading, spacing: 6) {
-            Text(line.text)
-                .font(.system(size: fontSize, weight: .semibold))
-                .lineSpacing(isWidget ? 2 : 8)
-                .foregroundStyle(foregroundColor)
+            Group {
+                if isActive, !isWidget, !line.words.isEmpty {
+                    TimedLyricText(line: line)
+                        .id(line.words)
+                } else {
+                    Text(line.text)
+                        .foregroundStyle(foregroundColor)
+                }
+            }
+            .font(.system(size: fontSize, weight: .semibold))
+            .lineSpacing(isWidget ? 2 : 8)
 
             if !isWidget, let translation = line.translation {
                 Text(translation)
@@ -1033,6 +1053,53 @@ private struct LyricLineRow: View {
             return isActive ? foreground : foreground.opacity(0.78)
         }
         return isActive ? .primary : .secondary
+    }
+}
+
+private struct TimedLyricText: View {
+    let line: LyricLine
+
+    @Environment(AudioPlayer.self) private var player
+    @State private var spokenWordCount = 0
+
+    private struct FollowKey: Equatable {
+        let line: LyricLine
+        let revision: Int
+        let isPlaying: Bool
+    }
+
+    var body: some View {
+        let key = FollowKey(line: line, revision: player.timelineRevision, isPlaying: player.isPlaying)
+        Text(highlightedText)
+            .accessibilityLabel(line.text)
+            .task(id: key) { await followWords(key) }
+    }
+
+    private var highlightedText: AttributedString {
+        var output = AttributedString()
+        for (index, word) in line.words.enumerated() {
+            var piece = AttributedString(word.text)
+            piece.foregroundColor = index == spokenWordCount - 1 ? Color.white
+                : Color.white.opacity(index < spokenWordCount ? 0.78 : 0.4)
+            output.append(piece)
+        }
+        return output
+    }
+
+    private func followWords(_ key: FollowKey) async {
+        while !Task.isCancelled, player.timelineRevision == key.revision, player.isPlaying == key.isPlaying {
+            let time = player.preciseCurrentTime
+            let nextIndex = key.line.words.firstIndex { $0.time > time } ?? key.line.words.count
+            if spokenWordCount != nextIndex { spokenWordCount = nextIndex }
+            guard key.isPlaying, key.line.words.indices.contains(nextIndex) else { return }
+            let nextTime = key.line.words[nextIndex].time
+            guard nextTime <= player.duration else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(nextTime - time, 0.008)))
+            } catch {
+                return
+            }
+        }
     }
 }
 
