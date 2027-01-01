@@ -2,10 +2,13 @@ import Foundation
 import CoreFoundation
 
 struct LyricLine: Identifiable, Hashable {
-    let id = UUID()
+    let id: Int
     let time: TimeInterval
     let rawTime: String
     let text: String
+    let translation: String?
+
+    var isInterlude: Bool { text.isEmpty }
 }
 
 enum LyricsLoadState {
@@ -125,10 +128,10 @@ enum LyricsService {
             return .failed(L10n.current(.lyricsParsingFailed))
         }
         
-        var syncedLines: [(line: LyricLine, sourceIndex: Int)] = []
+        var timedLines: [(time: TimeInterval, rawTime: String, text: String)] = []
         var plainLines: [String] = []
         
-        for (lineIndex, rawLine) in lines.enumerated() {
+        for rawLine in lines {
             guard !Task.isCancelled else { return .loading }
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty else { continue }
@@ -147,8 +150,6 @@ enum LyricsService {
                 .stringByReplacingMatches(in: line, range: nsRange, withTemplate: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             
-            guard !text.isEmpty else { continue }
-            
             for match in matches {
                 guard
                     let time = timeInterval(from: match, in: line),
@@ -158,27 +159,42 @@ enum LyricsService {
                 }
                 
                 let rawTime = String(line[rawTimeRange])
-                syncedLines.append((LyricLine(time: time - fileOffset + timingOffset, rawTime: rawTime, text: text), lineIndex))
+                timedLines.append((time, rawTime, text))
             }
         }
         
-        if !syncedLines.isEmpty {
-            let sortedLines = syncedLines
-                .sorted {
-                    if $0.line.time == $1.line.time {
-                        return $0.sourceIndex < $1.sourceIndex
-                    }
-                    return $0.line.time < $1.line.time
+        // Stable sorting keeps original and translated lines in file order.
+        let sorted = timedLines.sorted { $0.time < $1.time }
+        var syncedLines: [LyricLine] = []
+        var index = 0
+        while index < sorted.count {
+            guard !Task.isCancelled else { return .loading }
+            let timestamp = sorted[index]
+            var textLines: [String] = []
+            while index < sorted.count, sorted[index].time == timestamp.time {
+                if !sorted[index].text.isEmpty {
+                    textLines.append(sorted[index].text)
                 }
-                .map(\.line)
-            return .synced(sortedLines)
+                index += 1
+            }
+
+            let time = timestamp.time - fileOffset + timingOffset
+            if textLines.isEmpty {
+                guard syncedLines.last?.isInterlude == false else { continue }
+            } else if syncedLines.isEmpty, time > 5 {
+                syncedLines.append(LyricLine(id: 0, time: 0, rawTime: "[00:00]", text: "", translation: nil))
+            }
+
+            syncedLines.append(LyricLine(
+                id: syncedLines.count,
+                time: time,
+                rawTime: timestamp.rawTime,
+                text: textLines.first ?? "",
+                translation: textLines.count > 1 ? textLines.dropFirst().joined(separator: "\n") : nil
+            ))
         }
-        
-        if !plainLines.isEmpty {
-            return .plainText(plainLines)
-        }
-        
-        return .plainText([])
+
+        return syncedLines.isEmpty ? .plainText(plainLines) : .synced(syncedLines)
     }
     
     private static func timeInterval(from match: NSTextCheckingResult, in line: String) -> TimeInterval? {

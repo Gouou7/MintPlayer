@@ -51,6 +51,7 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 ### 歌词数据
 
 - 按 `timestamp - fileOffsetMilliseconds / 1000 + userAdjustmentSeconds` 计算时间。正的 LRC 偏移会使歌词提前显示；负的用户调整也会使歌词提前显示。
+- 将同时间戳的文字按文件顺序合为主行和译文。同一时间既有空标记又有文字时优先显示文字；连续的间奏只保留首个标记，有效首句晚于 5 秒时在 0 秒补前奏标记。相同内容重载时保持行 ID。首页小组件只显示主行，MCP 跳过间奏标记。
 - 将每首歌曲的自定义歌词文件路径、编码选择和时间调整保存在带命名空间的偏好设置中。在主线程之外加载并解析；丢弃已取消视图任务产生的结果。
 
 ## 界面与 AppKit 边界
@@ -72,7 +73,9 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 
 ### 歌词展示
 
-- 两种模式共用 `LyricsOverlayView`，并始终保持深色歌词界面。歌词滚动使用原生 `ScrollView` + `LazyVStack` + `.scrollTargetLayout()` + `ScrollPosition` 与自定义时间曲线动画（仅在开启模糊时附加 `.blur`）；歌词背景通过 `LyricsBackdropPrewarmer` 预热并在渲染时同步直读缓存。歌词选项使用原生 SwiftUI `Menu` 和 `.fileImporter`。
+- 两种模式共用深色 `LyricsOverlayView`。歌词滚动使用原生 `ScrollView` + `LazyVStack` + `.scrollTargetLayout()` + `ScrollPosition`，用弹簧动画滚动，并按行到焦点线的距离计算 `.visualEffect`。仅在开启模糊时附加 `.blur`。歌词选项使用原生 SwiftUI `Menu` 和 `.fileImporter`。
+- 首页小组件和歌词页共用 `LyricsPlaybackFollower`，根据音频播放器的精确时间调度下一次换行，并在播放状态或时间轴改变时重新调度。保留现有播放计时器处理进度、播放统计和会话保存。
+- `LyricsBackdropPrewarmer` 预热封面模糊图和流光色板，渲染时直接读缓存。流光时间线最高 30 fps，暂停时只允许运行换色过渡。减少动态效果、低电量模式、窗口不可见或内嵌歌词进出动画期间关闭时间线。
 - 封面和背景图片之间直接交叉淡入淡出（使用 `withAnimation(_:completion:)` 清理过渡图）。缺少封面时过渡到灰色占位图和灰色背景；不要显示空白帧或上一首歌曲的图片。
 - 内嵌歌词期间，资料库仍保持挂载，但禁用交互并从辅助功能树中隐藏，以保留侧栏、滚动、选择和导航状态。内嵌歌词表面使用精简的 `EmbeddedLyricsSlideHost`（Core Animation GPU 位移/透明度过渡，动画期间临时开启 `shouldRasterize`，减少动态效果时改用透明度），不接管工具栏或窗口 chrome。
 - 在 `MainView` 中由所属的 `SidebarView` 有条件地移除侧栏切换按钮，使用 `.toolbar(removing: isLyricsMounted ? .sidebarToggle : nil)`。永久移除会破坏正常侧栏行为。页面工具栏项目必须遵守 `isPlayerOverlayPresented`。

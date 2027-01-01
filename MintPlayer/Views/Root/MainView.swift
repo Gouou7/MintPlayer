@@ -4,6 +4,7 @@ import AppKit
 struct MainView: View {
     private enum EmbeddedLyricsPhase {
         case closed
+        case presenting
         case presented
         case dismissing
     }
@@ -62,8 +63,9 @@ struct MainView: View {
         .overlay {
             if isLyricsMounted, let song = audioPlayer.currentSong {
                 EmbeddedLyricsSlideHost(
-                    isPresented: embeddedLyricsPhase == .presented,
+                    isPresented: embeddedLyricsPhase != .dismissing,
                     reducesMotion: reducesMotion,
+                    onPresented: finishPresentingEmbeddedLyrics,
                     onDismissed: finishDismissingEmbeddedLyrics
                 ) {
                     embeddedLyricsContent(for: song)
@@ -103,8 +105,8 @@ struct MainView: View {
             }
         }
         .frame(minWidth: 980, minHeight: 600)
-        .task(id: audioPlayer.currentSong?.coverPath) {
-            LyricsBackdropPrewarmer.prewarm(coverPath: audioPlayer.currentSong?.coverPath, colorScheme: .dark)
+        .task(id: LyricsBackdropArtwork.cacheKey(for: audioPlayer.currentSong?.coverPath)) {
+            LyricsBackdropPrewarmer.prewarm(coverPath: audioPlayer.currentSong?.coverPath)
         }
         .background {
             WindowFullScreenObserver(isFullScreen: $isLyricsImmersiveFullScreen)
@@ -138,18 +140,17 @@ struct MainView: View {
     }
 
     private func embeddedLyricsContent(for song: Song) -> some View {
-        LyricsOverlayView(song: song, extendsBackgroundIntoSafeArea: false, onClose: dismissEmbeddedLyrics)
-            .overlay(alignment: .topTrailing) {
-                if isLyricsImmersiveFullScreen {
-                    ImmersiveLyricsControls(onClose: dismissEmbeddedLyrics)
-                        .padding(.top, 20)
-                        .padding(.trailing, 24)
-                }
-            }
-            .environment(audioPlayer)
-            .environment(settings)
-            .environment(\.colorScheme, .dark)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        LyricsOverlayView(
+            song: song,
+            extendsBackgroundIntoSafeArea: false,
+            isImmersiveFullScreen: isLyricsImmersiveFullScreen,
+            allowsBackgroundAnimation: embeddedLyricsPhase == .presented,
+            onClose: dismissEmbeddedLyrics
+        )
+        .environment(audioPlayer)
+        .environment(settings)
+        .environment(\.colorScheme, .dark)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var currentTitle: String {
@@ -246,11 +247,16 @@ struct MainView: View {
 
     private func presentEmbeddedLyrics() {
         guard embeddedLyricsPhase == .closed, audioPlayer.currentSong != nil else { return }
+        embeddedLyricsPhase = .presenting
+    }
+
+    private func finishPresentingEmbeddedLyrics() {
+        guard embeddedLyricsPhase == .presenting else { return }
         embeddedLyricsPhase = .presented
     }
 
     private func dismissEmbeddedLyrics() {
-        guard embeddedLyricsPhase == .presented else { return }
+        guard embeddedLyricsPhase == .presenting || embeddedLyricsPhase == .presented else { return }
         embeddedLyricsPhase = .dismissing
     }
 
@@ -265,6 +271,7 @@ struct MainView: View {
 private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
     let isPresented: Bool
     let reducesMotion: Bool
+    let onPresented: () -> Void
     let onDismissed: () -> Void
     @ViewBuilder let content: () -> Content
 
@@ -282,6 +289,7 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
             rootView: content(),
             isPresented: isPresented,
             reducesMotion: reducesMotion,
+            onPresented: onPresented,
             onDismissed: onDismissed
         )
     }
@@ -298,6 +306,7 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
         private var hasScheduledInitialPresentation = false
         private var reducesMotion = false
         private var transitionID = 0
+        private var onPresented: (() -> Void)?
         private var onDismissed: (() -> Void)?
 
         override init(frame: NSRect) {
@@ -310,11 +319,18 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { nil }
 
-        func update(rootView: Content, isPresented: Bool, reducesMotion: Bool, onDismissed: @escaping () -> Void) {
+        func update(
+            rootView: Content,
+            isPresented: Bool,
+            reducesMotion: Bool,
+            onPresented: @escaping () -> Void,
+            onDismissed: @escaping () -> Void
+        ) {
             let presentationChanged = wantsPresentation != isPresented
             let motionChanged = self.reducesMotion != reducesMotion
             wantsPresentation = isPresented
             self.reducesMotion = reducesMotion
+            self.onPresented = isPresented ? onPresented : nil
             self.onDismissed = isPresented ? nil : onDismissed
 
             if let hostingView {
@@ -397,6 +413,7 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
             hasScheduledInitialPresentation = false
             targetIsPresented = false
             wantsPresentation = false
+            onPresented = nil
             onDismissed = nil
             hostingView?.layer?.shouldRasterize = false
             hostingView?.removeFromSuperview()
@@ -453,7 +470,9 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
                     self.hostingView?.layer?.shouldRasterize = false
                     self.placeHost(isPresented: isPresented)
                     self.hostingView?.setAccessibilityHidden(!isPresented || !self.wantsPresentation)
-                    if !isPresented && !self.wantsPresentation, let onDismissed = self.onDismissed {
+                    if isPresented, self.wantsPresentation {
+                        self.onPresented?()
+                    } else if !isPresented && !self.wantsPresentation, let onDismissed = self.onDismissed {
                         self.onDismissed = nil
                         onDismissed()
                     }
@@ -463,24 +482,7 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
     }
 }
 
-private struct ImmersiveLyricsControls: View {
-    @Environment(SettingsManager.self) private var settings
-    let onClose: () -> Void
-
-    var body: some View {
-        Button(action: onClose) {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 28, height: 28)
-        }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
-        .help(settings.text(.close))
-        .accessibilityLabel(settings.text(.close))
-    }
-}
-
-private struct WindowFullScreenObserver: NSViewRepresentable {
+struct WindowFullScreenObserver: NSViewRepresentable {
     @Binding var isFullScreen: Bool
 
     func makeCoordinator() -> Coordinator {

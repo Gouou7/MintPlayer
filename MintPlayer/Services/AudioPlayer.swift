@@ -18,6 +18,11 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     private(set) var history: [Song] = []
     private(set) var canUndoClearQueue = false
     private(set) var currentTime: TimeInterval = 0
+    private(set) var timelineRevision = 0
+
+    var preciseCurrentTime: TimeInterval {
+        isPlaying ? audioPlayer?.currentTime ?? currentTime : currentTime
+    }
 
     @ObservationIgnored private var clearedQueue: (queue: [Song], source: [Song], currentID: Song.ID?)?
 
@@ -319,11 +324,13 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         isShuffleEnabled = session.isShuffleEnabled
         isRepeatEnabled = session.isRepeatEnabled
         isPlaying = false
+        timelineRevision &+= 1
         updateNowPlayingInfo()
         updateRemoteCommandAvailability()
     }
 
     private func start(song: Song) {
+        defer { timelineRevision &+= 1 }
         cancelPendingPause()
         updatePlaybackCounting()
         if currentSong?.id != song.id {
@@ -398,7 +405,9 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
     func pause() {
         guard isPlaying else { return }
 
+        currentTime = preciseCurrentTime
         isPlaying = false
+        timelineRevision &+= 1
         updatePlaybackCounting()
         playbackTimer?.invalidate()
         fadeOutAndPause()
@@ -426,6 +435,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
             playbackError = nil
             audioPlayer.setVolume(volume, fadeDuration: playbackFadeDuration)
             isPlaying = true
+            timelineRevision &+= 1
             resumePlaybackCounting()
             startPlaybackTimer()
             updateNowPlayingPlaybackState()
@@ -454,6 +464,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         playbackTimer?.invalidate()
         pendingStartTime = nil
         currentTime = 0
+        timelineRevision &+= 1
         updateNowPlayingPlaybackState()
         savePlaybackSession()
         print("Stopped")
@@ -552,6 +563,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
             pendingStartTime = normalizedTime
         }
         currentTime = normalizedTime
+        timelineRevision &+= 1
         updateNowPlayingPlaybackState()
         savePlaybackSession()
     }
@@ -561,7 +573,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         playbackTimer?.invalidate()
         playbackTimer = Timer.scheduledTimer(withTimeInterval: playbackTimerInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, let player = self.audioPlayer else { return }
+                guard let self, self.isPlaying, let player = self.audioPlayer else { return }
                 let updatedTime = player.currentTime
                 if self.currentTime != updatedTime {
                     self.currentTime = updatedTime
@@ -741,6 +753,7 @@ class AudioPlayer: NSObject, AVAudioPlayerDelegate {
         playbackTimer?.invalidate()
         audioPlayer?.stop()
         currentTime = duration
+        timelineRevision &+= 1
         updateNowPlayingPlaybackState()
         savePlaybackSession()
     }

@@ -100,11 +100,16 @@ final class MCPToolRouter {
             )
             switch lyrics {
             case .synced(let lines):
+                let verses = lines.filter { !$0.isInterlude }
                 return result([
                     "song": MCPTrack(song).value,
                     "format": "synced",
-                    "lyrics": .string(lines.map(\.text).joined(separator: "\n")),
-                    "lines": .array(lines.map { ["time": .double($0.time), "text": .string($0.text)] as Value })
+                    "lyrics": .string(verses.flatMap { [$0.text, $0.translation].compactMap { $0 } }.joined(separator: "\n")),
+                    "lines": .array(verses.map { line in
+                        var entry: [String: Value] = ["time": .double(line.time), "text": .string(line.text)]
+                        if let translation = line.translation { entry["translation"] = .string(translation) }
+                        return .object(entry)
+                    })
                 ])
             case .plainText(let lines):
                 guard !lines.isEmpty else { return error("lyrics_empty", "The lyrics file has no displayable text.") }

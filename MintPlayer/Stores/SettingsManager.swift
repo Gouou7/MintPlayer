@@ -32,6 +32,12 @@ final class SettingsManager {
             saveSettings()
         }
     }
+    var lyricsBackgroundStyle: LyricsBackgroundStyle = .artwork {
+        didSet {
+            guard !isLoading, lyricsBackgroundStyle != oldValue else { return }
+            saveSettings()
+        }
+    }
     var mcpEnabled = false {
         didSet {
             guard !isLoading, mcpEnabled != oldValue else { return }
@@ -63,6 +69,7 @@ final class SettingsManager {
     @ObservationIgnored private let languageKey = AppConfiguration.userDefaultsKey("settings.language")
     @ObservationIgnored private let lyricsPresentationModeKey = AppConfiguration.userDefaultsKey("settings.lyrics.presentationMode")
     @ObservationIgnored private let lyricsBlurEnabledKey = AppConfiguration.userDefaultsKey("settings.lyrics.blurEnabled")
+    @ObservationIgnored private let lyricsBackgroundStyleKey = AppConfiguration.userDefaultsKey("settings.lyrics.backgroundStyle")
     @ObservationIgnored private let mcpRequiresTokenKey = AppConfiguration.userDefaultsKey("settings.mcp.requiresToken")
 
     init() {
@@ -89,6 +96,8 @@ final class SettingsManager {
         if userDefaults.object(forKey: lyricsBlurEnabledKey) != nil {
             lyricsBlurEnabled = userDefaults.bool(forKey: lyricsBlurEnabledKey)
         }
+        lyricsBackgroundStyle = userDefaults.string(forKey: lyricsBackgroundStyleKey)
+            .flatMap(LyricsBackgroundStyle.init(rawValue:)) ?? .artwork
         mcpEnabled = userDefaults.bool(forKey: AppConfiguration.mcpEnabledKey)
         if userDefaults.object(forKey: mcpRequiresTokenKey) != nil {
             mcpRequiresToken = userDefaults.bool(forKey: mcpRequiresTokenKey)
@@ -101,6 +110,7 @@ final class SettingsManager {
         userDefaults.set(language.rawValue, forKey: languageKey)
         userDefaults.set(lyricsPresentationMode.rawValue, forKey: lyricsPresentationModeKey)
         userDefaults.set(lyricsBlurEnabled, forKey: lyricsBlurEnabledKey)
+        userDefaults.set(lyricsBackgroundStyle.rawValue, forKey: lyricsBackgroundStyleKey)
     }
 
     // 更新主题
@@ -235,6 +245,18 @@ final class SettingsManager {
 enum LyricsPresentationMode: String, CaseIterable {
     case embedded
     case separateWindow
+}
+
+enum LyricsBackgroundStyle: String, CaseIterable {
+    case artwork
+    case animated
+
+    var titleKey: L10n.Key {
+        switch self {
+        case .artwork: return .lyricsBackgroundArtwork
+        case .animated: return .lyricsBackgroundAnimated
+        }
+    }
 }
 
 #endif
@@ -375,6 +397,11 @@ enum L10n {
         case lyricsBlur
         case lyricsBlurEffect
         case lyricsBlurDescription
+        case lyricsBackground
+        case lyricsBackgroundDescription
+        case lyricsBackgroundArtwork
+        case lyricsBackgroundAnimated
+        case lyricsInterlude
         case library
         case musicLibrary
         case addMusicLibrary
@@ -668,6 +695,11 @@ enum L10n {
         .lyricsBlur: "Blur inactive lyrics",
         .lyricsBlurEffect: "Lyrics Blur",
         .lyricsBlurDescription: "Blur lines around the current lyric.",
+        .lyricsBackground: "Lyrics Background",
+        .lyricsBackgroundDescription: "Animated Colors uses your cover artwork. It pauses with playback, Reduce Motion, or Low Power Mode.",
+        .lyricsBackgroundArtwork: "Blurred Artwork",
+        .lyricsBackgroundAnimated: "Animated Colors",
+        .lyricsInterlude: "Instrumental",
         .library: "Library",
         .musicLibrary: "Music Library",
         .addMusicLibrary: "Name Music Folder",
@@ -949,6 +981,11 @@ enum L10n {
         .lyricsBlur: "模糊非当前歌词",
         .lyricsBlurEffect: "歌词模糊",
         .lyricsBlurDescription: "模糊当前歌词行周围的其他行。",
+        .lyricsBackground: "歌词背景",
+        .lyricsBackgroundDescription: "动态流光取色自封面，暂停播放、开启「减少动态效果」或低电量模式时停止流动。",
+        .lyricsBackgroundArtwork: "封面模糊",
+        .lyricsBackgroundAnimated: "动态流光",
+        .lyricsInterlude: "伴奏段",
         .library: "资料库",
         .musicLibrary: "音乐资料库",
         .addMusicLibrary: "命名音乐文件夹",

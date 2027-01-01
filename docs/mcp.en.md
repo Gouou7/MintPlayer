@@ -77,7 +77,7 @@ Each search takes `query` and an optional `limit`. A query must contain 1 to 200
 
 Use IDs from search results for `artist_id` and `album_id`. Pass `sequential` or `shuffle` as `mode`.
 
-Playback state contains `current_song`, `is_playing`, `current_time`, `duration`, `volume`, `shuffle_enabled`, and `repeat_enabled`. All tools in this section except `get_current_lyrics` return it. `current_song` is `null` when no song is selected. Time and duration are in seconds. The lyrics result contains `song`, `format` (`synced` or `plain_text`), and `lyrics`. Synced lyrics also include `lines` with `time` in seconds and `text` for each line.
+Playback state contains `current_song`, `is_playing`, `current_time`, `duration`, `volume`, `shuffle_enabled`, and `repeat_enabled`. All tools in this section except `get_current_lyrics` return it. `current_song` is `null` when no song is selected. Time and duration are in seconds. The lyrics result contains `song`, `format` (`synced` or `plain_text`), and `lyrics`. For synced lyrics, `lines` groups entries by timestamp. Each entry includes `time` in seconds, the main line as `text`, and an optional `translation`. The complete `lyrics` text places translations below their main lines. Both outputs omit intro and interlude markers.
 
 ### Upcoming queue
 

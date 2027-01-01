@@ -77,7 +77,7 @@ Mint Player 的工具通过 MCP `tools/list` 发现，并通过 `tools/call` 调
 
 `artist_id` 和 `album_id` 来自资料库搜索。`mode` 可取 `sequential`（顺序）或 `shuffle`（随机）。
 
-除歌词工具外，本组工具均返回播放状态，包括 `current_song`、`is_playing`、`current_time`、`duration`、`volume`、`shuffle_enabled` 和 `repeat_enabled`。`current_song` 在没有当前曲目时为 `null`，播放时间与时长以秒为单位。歌词结果包含 `song`、`format`（`synced` 或 `plain_text`）和 `lyrics`，同步歌词另有 `lines`，逐行给出以秒为单位的 `time` 和 `text`。
+除歌词工具外，本组工具均返回播放状态，包括 `current_song`、`is_playing`、`current_time`、`duration`、`volume`、`shuffle_enabled` 和 `repeat_enabled`。`current_song` 在没有当前曲目时为 `null`，播放时间与时长以秒为单位。歌词结果包含 `song`、`format`（`synced` 或 `plain_text`）和 `lyrics`。同步歌词按时间戳归入 `lines`，每项包含以秒为单位的 `time`、主行 `text` 和可选的 `translation`。完整文本 `lyrics` 将译文放在主行下方，两种输出都省略前奏和间奏标记。
 
 ### 待播队列
 

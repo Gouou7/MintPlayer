@@ -5,15 +5,19 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import ImageIO
 import UniformTypeIdentifiers
+import Combine
 
 struct LyricsOverlayView: View {
     let song: Song
     var extendsBackgroundIntoSafeArea = true
+    var isImmersiveFullScreen = false
+    var allowsBackgroundAnimation = true
     let onClose: () -> Void
 
     @Environment(AudioPlayer.self) private var audioPlayer
     @Environment(SettingsManager.self) private var settings
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.appearsActive) private var appearsActive
 
     @State private var lyricsState: LyricsLoadState = .loading
     @State private var loadedLyricsSource: String?
@@ -21,28 +25,83 @@ struct LyricsOverlayView: View {
     @State private var previousButtonWiggleID = 0
     @State private var nextButtonWiggleID = 0
     @State private var isLyricsFileImporterPresented = false
+    @State private var controlsAreHidden = false
+    @State private var isHoveringPlaybackControls = false
+    @State private var isHoveringClose = false
+    @State private var pointerIsInside = false
+    @State private var trackingMenus: Set<ObjectIdentifier> = []
+    @State private var hideControlsTask: Task<Void, Never>?
+    @FocusState private var playbackControlsFocused: Bool
+    @FocusState private var closeFocused: Bool
 
-    private let artworkMaxSize: CGFloat = 400
-    private let lyricsColumnWidth: CGFloat = 780
+    private var canHideControls: Bool {
+        isImmersiveFullScreen && allowsBackgroundAnimation && !voiceOverEnabled
+            && !isHoveringPlaybackControls && !isHoveringClose
+            && !playbackControlsFocused && !closeFocused
+            && trackingMenus.isEmpty && !isLyricsFileImporterPresented
+    }
 
     var body: some View {
         GeometryReader { geometry in
-            let layout = LyricsOverlayLayout(
-                size: geometry.size,
-                maximumArtworkSize: artworkMaxSize,
-                maximumLyricsWidth: lyricsColumnWidth
-            )
-
-            mainContent(layout: layout)
+            mainContent(layout: LyricsOverlayLayout(size: geometry.size, isFullScreen: isImmersiveFullScreen))
         }
         .background {
-            StaticLyricsBackground(coverPath: song.coverPath)
-                .overlay {
-                    Color.black.opacity(colorScheme == .dark ? 0.28 : 0.18)
-                }
+            lyricsBackground
+                .overlay { LyricsBackgroundEdgeFade() }
                 .ignoresSafeArea(edges: extendsBackgroundIntoSafeArea ? .all : [])
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .contentShape(Rectangle())
+        .overlay(alignment: .topTrailing) {
+            if isImmersiveFullScreen {
+                immersiveCloseButton
+                    .focused($closeFocused)
+                    .onHover { isHoveringClose = $0 }
+                    .modifier(ImmersiveControlsVisibility(isHidden: controlsAreHidden))
+                    .padding(.top, 20)
+                    .padding(.trailing, 24)
+            }
+        }
+        .onContinuousHover { phase in
+            guard isImmersiveFullScreen else { return }
+            switch phase {
+            case .active:
+                if !pointerIsInside { pointerIsInside = true }
+                restartControlsIdleDelay()
+            case .ended:
+                pointerIsInside = false
+            }
+        }
+        .onChange(of: canHideControls, initial: true) { restartControlsIdleDelay() }
+        .onChange(of: isImmersiveFullScreen) {
+            if !isImmersiveFullScreen {
+                isHoveringClose = false
+                pointerIsInside = false
+                trackingMenus.removeAll()
+            }
+        }
+        .onChange(of: controlsAreHidden) {
+            if controlsAreHidden, pointerIsInside, appearsActive {
+                NSCursor.setHiddenUntilMouseMoves(true)
+            } else if !controlsAreHidden, appearsActive {
+                NSCursor.setHiddenUntilMouseMoves(false)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { notification in
+            if isImmersiveFullScreen, let menu = notification.object as? NSMenu {
+                trackingMenus.insert(ObjectIdentifier(menu))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { notification in
+            if let menu = notification.object as? NSMenu {
+                trackingMenus.remove(ObjectIdentifier(menu))
+            }
+        }
+        .onDisappear {
+            hideControlsTask?.cancel()
+            if controlsAreHidden, appearsActive { NSCursor.setHiddenUntilMouseMoves(false) }
+        }
         .task(id: lyricsRequest) {
             let song = song
             let fileURL = settings.lyricsFileURL(for: song)
@@ -70,6 +129,45 @@ struct LyricsOverlayView: View {
         }
     }
 
+    @ViewBuilder
+    private var lyricsBackground: some View {
+        switch settings.lyricsBackgroundStyle {
+        case .artwork:
+            StaticLyricsBackground(coverPath: song.coverPath)
+        case .animated:
+            AnimatedLyricsBackground(
+                coverPath: song.coverPath,
+                isPlaying: audioPlayer.isPlaying,
+                allowsAnimation: allowsBackgroundAnimation
+            )
+        }
+    }
+
+    private var immersiveCloseButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .help(settings.text(.close))
+        .accessibilityLabel(settings.text(.close))
+    }
+
+    private func restartControlsIdleDelay() {
+        hideControlsTask?.cancel()
+        hideControlsTask = nil
+        if controlsAreHidden { controlsAreHidden = false }
+        guard canHideControls else { return }
+        hideControlsTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            controlsAreHidden = true
+            hideControlsTask = nil
+        }
+    }
+
     private func mainContent(layout: LyricsOverlayLayout) -> some View {
         HStack(alignment: .top, spacing: layout.columnSpacing) {
             songInfo(
@@ -83,7 +181,7 @@ struct LyricsOverlayView: View {
                 )
                 .offset(y: layout.leftPanelOffsetY)
 
-            lyricsContent
+            lyricsContent(fontSize: layout.lyricsFontSize)
                 .frame(width: layout.lyricsWidth, height: layout.contentHeight, alignment: .top)
         }
         .frame(height: layout.contentHeight, alignment: .top)
@@ -127,14 +225,19 @@ struct LyricsOverlayView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
 
-            PlaybackProgressView(player: audioPlayer, songID: song.id, style: .lyrics)
-                .id(song.id)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: verticalSpacing) {
+                PlaybackProgressView(player: audioPlayer, songID: song.id, style: .lyrics)
+                    .id(song.id)
+                    .fixedSize(horizontal: false, vertical: true)
 
-            playbackControls
-                .fixedSize(horizontal: false, vertical: true)
+                playbackControls
+                    .fixedSize(horizontal: false, vertical: true)
 
-            lyricsOptions
+                lyricsOptions
+            }
+            .focused($playbackControlsFocused)
+            .onHover { isHoveringPlaybackControls = $0 }
+            .modifier(ImmersiveControlsVisibility(isHidden: controlsAreHidden))
         }
         .fixedSize(horizontal: false, vertical: true)
     }
@@ -231,7 +334,7 @@ struct LyricsOverlayView: View {
             .accessibilityLabel(settings.text(.shuffle))
             .accessibilityAddTraits(audioPlayer.isShuffleEnabled ? .isSelected : [])
 
-            Spacer(minLength: 24)
+            Spacer(minLength: 12)
 
             Button {
                 previousButtonWiggleID += 1
@@ -247,7 +350,7 @@ struct LyricsOverlayView: View {
             .help(settings.text(.previous))
             .accessibilityLabel(settings.text(.previous))
 
-            Spacer(minLength: 24)
+            Spacer(minLength: 12)
 
             Button(action: audioPlayer.togglePlayPause) {
                 Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
@@ -260,7 +363,7 @@ struct LyricsOverlayView: View {
             .help(audioPlayer.isPlaying ? settings.text(.pause) : settings.text(.play))
             .accessibilityLabel(audioPlayer.isPlaying ? settings.text(.pause) : settings.text(.play))
 
-            Spacer(minLength: 24)
+            Spacer(minLength: 12)
 
             Button {
                 nextButtonWiggleID += 1
@@ -276,7 +379,7 @@ struct LyricsOverlayView: View {
             .help(settings.text(.next))
             .accessibilityLabel(settings.text(.next))
 
-            Spacer(minLength: 24)
+            Spacer(minLength: 12)
 
             Button {
                 audioPlayer.toggleRepeat()
@@ -296,20 +399,20 @@ struct LyricsOverlayView: View {
     }
 
     @ViewBuilder
-    private var lyricsContent: some View {
+    private func lyricsContent(fontSize: CGFloat) -> some View {
         switch loadedLyricsSource == lyricsSource ? lyricsState : .loading {
         case .loading:
             ProgressView(settings.text(.lyricsLoading))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .synced(let lines):
             LyricsPlaybackFollower(lines: lines, player: audioPlayer) { activeLineIndex in
-                SyncedLyricsView(lines: lines, activeLineIndex: activeLineIndex) { time in
+                SyncedLyricsView(lines: lines, activeLineIndex: activeLineIndex, fontSize: fontSize) { time in
                     guard audioPlayer.currentSong?.id == song.id else { return }
                     audioPlayer.seek(to: time)
                 }
             }
         case .plainText(let lines):
-            PlainLyricsView(lines: lines)
+            PlainLyricsView(lines: lines, fontSize: fontSize)
         case .missing:
             LyricsInfoStateView(
                 title: settings.text(.noLyrics),
@@ -324,6 +427,19 @@ struct LyricsOverlayView: View {
     }
 }
 
+private struct ImmersiveControlsVisibility: ViewModifier {
+    let isHidden: Bool
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isHidden ? 0 : 1)
+            .allowsHitTesting(!isHidden)
+            .accessibilityHidden(isHidden)
+            .animation(reducesMotion ? nil : .easeInOut(duration: 0.22), value: isHidden)
+    }
+}
+
 private struct LyricsOverlayLayout {
     let horizontalInset: CGFloat
     let columnSpacing: CGFloat
@@ -334,11 +450,15 @@ private struct LyricsOverlayLayout {
     let leftPanelSpacing: CGFloat
     let lyricsWidth: CGFloat
     let maximumArtworkSize: CGFloat
+    let lyricsFontSize: CGFloat
 
     private static let minimumArtworkSize: CGFloat = 160
     private static let minimumLyricsWidth: CGFloat = 340
 
-    init(size: CGSize, maximumArtworkSize: CGFloat, maximumLyricsWidth: CGFloat) {
+    init(size: CGSize, isFullScreen: Bool) {
+        let artworkLimit = isFullScreen ? min(max(size.height * 0.42, 160), 560) : 400
+        let lyricsLimit = isFullScreen ? min(max(size.width * 0.45, 340), 1100) : 780
+        lyricsFontSize = isFullScreen ? min(max(size.height * 0.034, 24), 42) : 24
         horizontalInset = max(44, min(74, size.width * 0.055))
         columnSpacing = min(max(34, size.width * 0.04), 78)
         leftPanelSpacing = max(10, min(22, size.height * 0.025))
@@ -347,19 +467,17 @@ private struct LyricsOverlayLayout {
         let availableWidth = max(0, size.width - horizontalInset * 2 - columnSpacing)
         let leftWidthBudget = max(Self.minimumArtworkSize, availableWidth - Self.minimumLyricsWidth)
         let proportionalLeftWidth = max(Self.minimumArtworkSize, availableWidth * 0.39)
-        leftPanelWidth = min(maximumArtworkSize, leftWidthBudget, proportionalLeftWidth)
-        lyricsWidth = min(maximumLyricsWidth, max(Self.minimumLyricsWidth, availableWidth - leftPanelWidth))
+        leftPanelWidth = min(max(artworkLimit, 340), leftWidthBudget, proportionalLeftWidth)
+        lyricsWidth = min(lyricsLimit, max(Self.minimumLyricsWidth, availableWidth - leftPanelWidth))
 
         leftPanelAlignment = .center
         leftPanelOffsetY = min(max(8, size.height * 0.014), 12)
-        self.maximumArtworkSize = min(maximumArtworkSize, leftPanelWidth, max(Self.minimumArtworkSize, size.height - 235 - leftPanelSpacing * 4))
+        maximumArtworkSize = min(artworkLimit, leftPanelWidth, max(Self.minimumArtworkSize, size.height - 235 - leftPanelSpacing * 4))
     }
 }
 
 private struct StaticLyricsBackground: View {
     let coverPath: String?
-    @Environment(\.colorScheme) private var colorScheme
-    private let artworkStore = ArtworkStore.shared
     @State private var image: NSImage?
     @State private var displayedCacheKey: String?
     @State private var previousImage: NSImage?
@@ -371,7 +489,7 @@ private struct StaticLyricsBackground: View {
         GeometryReader { geometry in
             ZStack {
                 Rectangle()
-                    .fill(Color(nsColor: .windowBackgroundColor))
+                    .fill(Color(white: 0.08))
 
                 if let activeImage = currentDisplayedImage {
                     Image(nsImage: activeImage)
@@ -392,10 +510,7 @@ private struct StaticLyricsBackground: View {
         }
         .animation(.easeInOut(duration: imageTransitionDuration), value: showsPreviousImage)
         .overlay {
-            Color.black.opacity(colorScheme == .dark ? 0.10 : 0.04)
-        }
-        .overlay {
-            LyricsBackgroundEdgeFade(colorScheme: colorScheme)
+            Color.black.opacity(1 - (1 - 0.10) * (1 - 0.28))
         }
         .task(id: cacheKey) {
             await loadImage(for: cacheKey)
@@ -403,26 +518,23 @@ private struct StaticLyricsBackground: View {
     }
 
     private var currentDisplayedImage: NSImage? {
-        if displayedCacheKey == cacheKey, let image {
-            return image
-        }
-        return LyricsBackdropCache.shared.cachedImage(for: coverPath, colorScheme: colorScheme) ?? image
+        image ?? LyricsBackdropCache.shared.cachedImage(for: coverPath)
     }
 
     private var cacheKey: String {
-        "\(coverPath ?? "empty")|\(colorScheme == .dark ? "dark" : "light")|\(artworkStore.contentRevision)"
+        LyricsBackdropArtwork.cacheKey(for: coverPath)
     }
 
     @MainActor
     private func loadImage(for requestedCacheKey: String) async {
         guard !Task.isCancelled, displayedCacheKey != requestedCacheKey else { return }
 
-        if let cached = LyricsBackdropCache.shared.cachedImage(for: coverPath, colorScheme: colorScheme) {
+        if let cached = LyricsBackdropCache.shared.cachedImage(for: coverPath) {
             updateDisplayedImage(cached, cacheKey: requestedCacheKey)
             return
         }
 
-        let loadedImage = await LyricsBackdropCache.shared.image(for: coverPath, colorScheme: colorScheme)
+        let loadedImage = await LyricsBackdropCache.shared.image(for: coverPath)
         guard !Task.isCancelled, cacheKey == requestedCacheKey else { return }
         updateDisplayedImage(loadedImage, cacheKey: requestedCacheKey)
     }
@@ -447,37 +559,29 @@ private struct StaticLyricsBackground: View {
         withAnimation(.easeInOut(duration: imageTransitionDuration)) {
             showsPreviousImage = false
         } completion: {
-            previousImage = nil
+            if displayedCacheKey == nextCacheKey { previousImage = nil }
         }
     }
 }
 
 private struct LyricsBackgroundEdgeFade: View {
-    let colorScheme: ColorScheme
-
-    private var edgeColor: Color {
-        colorScheme == .dark ? .black : .white
-    }
-
     var body: some View {
-        ZStack {
-            VStack(spacing: 0) {
-                LinearGradient(
-                    colors: [edgeColor.opacity(colorScheme == .dark ? 0.18 : 0.10), .clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 74)
+        VStack(spacing: 0) {
+            LinearGradient(
+                colors: [.black.opacity(0.18), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 74)
 
-                Spacer(minLength: 0)
+            Spacer(minLength: 0)
 
-                LinearGradient(
-                    colors: [.clear, edgeColor.opacity(colorScheme == .dark ? 0.16 : 0.08)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 74)
-            }
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.16)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 74)
         }
         .allowsHitTesting(false)
     }
@@ -485,8 +589,9 @@ private struct LyricsBackgroundEdgeFade: View {
 
 enum LyricsBackdropPrewarmer {
     @MainActor
-    static func prewarm(coverPath: String?, colorScheme: ColorScheme = .dark) {
-        LyricsBackdropCache.shared.prewarm(coverPath: coverPath, colorScheme: colorScheme)
+    static func prewarm(coverPath: String?) {
+        LyricsBackdropCache.shared.prewarm(coverPath: coverPath)
+        LyricsPaletteCache.shared.prewarm(coverPath: coverPath)
     }
 }
 
@@ -505,30 +610,30 @@ private final class LyricsBackdropCache {
     }
 
     @MainActor
-    func cachedImage(for coverPath: String?, colorScheme: ColorScheme) -> NSImage? {
-        let key = cacheKey(path: coverPath, colorScheme: colorScheme)
+    func cachedImage(for coverPath: String?) -> NSImage? {
+        let key = LyricsBackdropArtwork.cacheKey(for: coverPath)
         return cache.object(forKey: key as NSString)
     }
 
     @MainActor
-    func prewarm(coverPath: String?, colorScheme: ColorScheme) {
-        let key = cacheKey(path: coverPath, colorScheme: colorScheme)
+    func prewarm(coverPath: String?) {
+        let key = LyricsBackdropArtwork.cacheKey(for: coverPath)
         guard cache.object(forKey: key as NSString) == nil, inFlight[key] == nil else { return }
         Task { @MainActor in
-            _ = await image(for: coverPath, colorScheme: colorScheme)
+            _ = await image(for: coverPath)
         }
     }
 
     @MainActor
-    func image(for coverPath: String?, colorScheme: ColorScheme) async -> NSImage {
-        let key = cacheKey(path: coverPath, colorScheme: colorScheme)
+    func image(for coverPath: String?) async -> NSImage {
+        let key = LyricsBackdropArtwork.cacheKey(for: coverPath)
         if let cachedImage = cache.object(forKey: key as NSString) {
             return cachedImage
         }
         if let task = inFlight[key] { return await task.value }
         let task = Task<NSImage, Never> {
             await ArtworkStore.shared.performImageWork {
-                self.renderBackdrop(path: coverPath, colorScheme: colorScheme)
+                self.renderBackdrop(path: coverPath)
             }
         }
         inFlight[key] = task
@@ -546,38 +651,48 @@ private final class LyricsBackdropCache {
         Int(pixelSize.width * pixelSize.height * 4)
     }
 
-    @MainActor
-    private func cacheKey(path: String?, colorScheme: ColorScheme) -> String {
-        "\(path ?? "empty")|\(colorScheme == .dark ? "dark" : "light")|\(ArtworkStore.shared.contentRevision)"
-    }
-
-    private func renderBackdrop(path: String?, colorScheme: ColorScheme) -> NSImage {
+    private func renderBackdrop(path: String?) -> NSImage {
         let rect = CGRect(origin: .zero, size: pixelSize)
-        let baseImage = sourceImage(path: path, extent: rect) ?? fallbackImage(extent: rect, colorScheme: colorScheme)
-        let blurredImage = baseImage
+        guard let thumbnail = LyricsBackdropArtwork.thumbnail(for: path, maximumPixelSize: Int(rect.width)) else {
+            return image(from: fallbackImage(extent: rect), extent: rect)
+        }
+        let blurredImage = CIImage(cgImage: thumbnail).scaledAndCropped(to: rect)
             .clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 22])
             .cropped(to: rect)
             .applyingFilter("CIColorControls", parameters: [
                 kCIInputSaturationKey: 1.22,
                 kCIInputContrastKey: 1.08,
-                kCIInputBrightnessKey: colorScheme == .dark ? -0.06 : 0.02
+                kCIInputBrightnessKey: -0.06
             ])
 
-        let overlayColor = colorScheme == .dark
-            ? CIColor(red: 0.05, green: 0.045, blue: 0.04, alpha: 0.42)
-            : CIColor(red: 0.98, green: 0.96, blue: 0.92, alpha: 0.28)
+        let overlayColor = CIColor(red: 0.05, green: 0.045, blue: 0.04, alpha: 0.42)
         let overlay = CIImage(color: overlayColor).cropped(to: rect)
-        let finalImage = overlay.composited(over: blurredImage)
+        return image(from: overlay.composited(over: blurredImage), extent: rect)
+    }
 
-        guard let cgImage = context.createCGImage(finalImage, from: rect) else {
-            return NSImage(size: pointSize)
-        }
-
+    private func image(from image: CIImage, extent: CGRect) -> NSImage {
+        guard let cgImage = context.createCGImage(image, from: extent) else { return NSImage(size: pointSize) }
         return NSImage(cgImage: cgImage, size: pointSize)
     }
 
-    private func sourceImage(path: String?, extent: CGRect) -> CIImage? {
+    private func fallbackImage(extent: CGRect) -> CIImage {
+        let gradient = CIFilter.linearGradient()
+        gradient.point0 = CGPoint(x: extent.minX, y: extent.maxY)
+        gradient.point1 = CGPoint(x: extent.maxX, y: extent.minY)
+        gradient.color0 = CIColor(red: 0.10, green: 0.10, blue: 0.10, alpha: 1)
+        gradient.color1 = CIColor(red: 0.19, green: 0.19, blue: 0.19, alpha: 1)
+        return (gradient.outputImage ?? CIImage(color: gradient.color0)).cropped(to: extent)
+    }
+}
+
+enum LyricsBackdropArtwork {
+    @MainActor
+    static func cacheKey(for path: String?) -> String {
+        "\(path ?? "empty")|\(ArtworkStore.shared.contentRevision)"
+    }
+
+    static func thumbnail(for path: String?, maximumPixelSize: Int) -> CGImage? {
         guard let path, !path.isEmpty else { return nil }
         let url = URL(fileURLWithPath: path)
         let options = [kCGImageSourceShouldCache: false] as CFDictionary
@@ -587,32 +702,10 @@ private final class LyricsBackdropCache {
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(max(extent.width, extent.height))
+            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize
         ] as CFDictionary
 
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions) else {
-            return nil
-        }
-
-        return CIImage(cgImage: cgImage).scaledAndCropped(to: extent)
-    }
-
-    private func fallbackImage(extent: CGRect, colorScheme: ColorScheme) -> CIImage {
-        let start = CGPoint(x: extent.minX, y: extent.maxY)
-        let end = CGPoint(x: extent.maxX, y: extent.minY)
-        let color0 = colorScheme == .dark
-            ? CIColor(red: 0.08, green: 0.12, blue: 0.10, alpha: 1)
-            : CIColor(red: 0.83, green: 0.96, blue: 0.88, alpha: 1)
-        let color1 = colorScheme == .dark
-            ? CIColor(red: 0.18, green: 0.11, blue: 0.07, alpha: 1)
-            : CIColor(red: 0.96, green: 0.90, blue: 0.82, alpha: 1)
-
-        let gradient = CIFilter.linearGradient()
-        gradient.point0 = start
-        gradient.point1 = end
-        gradient.color0 = color0
-        gradient.color1 = color1
-        return (gradient.outputImage ?? CIImage(color: color0)).cropped(to: extent)
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions)
     }
 }
 
@@ -678,27 +771,53 @@ struct LyricsPlaybackFollower<Content: View>: View {
     let player: AudioPlayer
     @ViewBuilder let content: (Int?) -> Content
 
-    @State private var activeLine: ActiveLine? = nil
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @State private var activeLine: LyricLine?
 
-    private struct ActiveLine: Equatable {
-        let index: Int
-        let id: LyricLine.ID
+    private struct FollowKey: Equatable {
+        let lines: [LyricLine]
+        let revision: Int
+        let isPlaying: Bool
+        let leadTime: TimeInterval
     }
 
     var body: some View {
-        let activeIndex: Int? = activeLine.flatMap {
-            lines.indices.contains($0.index) && lines[$0.index].id == $0.id ? $0.index : nil
+        let key = FollowKey(
+            lines: lines,
+            revision: player.timelineRevision,
+            isPlaying: player.isPlaying,
+            leadTime: reducesMotion ? 0 : 0.12
+        )
+        let activeIndex: Int? = activeLine.flatMap { line in
+            lines.indices.contains(line.id) && lines[line.id] == line ? line.id : nil
         }
+
         content(activeIndex)
-            .onChange(of: player.currentTime, initial: true) { _, time in
-                updateActiveLine(at: time)
-            }
-            .onChange(of: lines, initial: true) {
-                updateActiveLine(at: player.currentTime)
+            .task(id: key) {
+                await followPlayback(key)
             }
     }
 
-    private func updateActiveLine(at time: TimeInterval) {
+    private func followPlayback(_ key: FollowKey) async {
+        while !Task.isCancelled, player.timelineRevision == key.revision, player.isPlaying == key.isPlaying {
+            let time = player.preciseCurrentTime
+            let lead = key.isPlaying ? key.leadTime : 0
+            let nextIndex = nextLineIndex(after: time + lead)
+            let line = nextIndex > 0 ? key.lines[nextIndex - 1] : nil
+            if activeLine != line { activeLine = line }
+
+            guard key.isPlaying, key.lines.indices.contains(nextIndex) else { return }
+            let nextTime = key.lines[nextIndex].time - lead
+            guard nextTime <= player.duration else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(nextTime - time, 0.016)))
+            } catch {
+                return
+            }
+        }
+    }
+
+    private func nextLineIndex(after time: TimeInterval) -> Int {
         var lowerBound = 0
         var upperBound = lines.count
         while lowerBound < upperBound {
@@ -709,12 +828,7 @@ struct LyricsPlaybackFollower<Content: View>: View {
                 upperBound = middle
             }
         }
-
-        let index = lowerBound - 1
-        let nextLine: ActiveLine? = index >= 0 ? ActiveLine(index: index, id: lines[index].id) : nil
-        if activeLine != nextLine {
-            activeLine = nextLine
-        }
+        return lowerBound
     }
 }
 
@@ -727,151 +841,139 @@ struct SyncedLyricsView: View {
     let lines: [LyricLine]
     let activeLineIndex: Int?
     var style: Style = .overlay
+    var fontSize: CGFloat = 24
     var onSeek: ((TimeInterval) -> Void)?
 
     @Environment(SettingsManager.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     @State private var scrollPosition = ScrollPosition(idType: LyricLine.ID.self)
     @State private var viewportHeight: CGFloat = 0
+    @State private var isBrowsing = false
+    @State private var followResumeGeneration = 0
+    @State private var followResumeTask: Task<Void, Never>?
 
-    private var lineSpacing: CGFloat { style == .widget ? 0 : 18 }
-    private var lyricFocusAnchorY: CGFloat { style == .widget ? 0.3 : 0.18 }
-    private let compactFocusSpacerHeight: CGFloat = 132
-
+    private var focusAnchorY: CGFloat { style == .widget ? 0.3 : 0.18 }
+    private var focusAnchor: UnitPoint { UnitPoint(x: 0.5, y: focusAnchorY) }
+    private var transitionAnimation: Animation? { reducesMotion ? nil : .spring(duration: 0.55, bounce: 0) }
     private var highlightedLineID: LyricLine.ID? {
         guard let activeLineIndex, lines.indices.contains(activeLineIndex) else { return nil }
         return lines[activeLineIndex].id
     }
 
-    private var activeLineLyricWindow: TimeInterval {
-        guard let activeLineIndex, lines.indices.contains(activeLineIndex) else { return 0.32 }
-
-        let activeLine = lines[activeLineIndex]
-        let nextLineTime = lines.indices.contains(activeLineIndex + 1)
-            ? lines[activeLineIndex + 1].time
-            : activeLine.time + 1.6
-        return max(nextLineTime - activeLine.time, 0)
-    }
-
-    private var scrollTransitionDuration: TimeInterval {
-        min(logisticTransitionDuration(for: activeLineLyricWindow) * 0.519, max(0.17, activeLineLyricWindow * 0.338))
-    }
-
-    private var highlightTransitionDuration: TimeInterval {
-        min(logisticTransitionDuration(for: activeLineLyricWindow) * 0.58, max(0.22, activeLineLyricWindow * 0.42))
-    }
-
-    private func logisticTransitionDuration(for lyricWindow: TimeInterval) -> TimeInterval {
-        let minimumDuration: TimeInterval = 0.68
-        let maximumDuration: TimeInterval = 1.92
-        let midpoint: TimeInterval = 2.0
-        let steepness: TimeInterval = 2.2
-        let normalized = 1 / (1 + exp(-steepness * (lyricWindow - midpoint)))
-
-        return minimumDuration + (maximumDuration - minimumDuration) * normalized
-    }
-
-    private func activeLineTransitionAnimation(duration: TimeInterval) -> Animation {
-        if reducesMotion { return .linear(duration: 0) }
-        return .timingCurve(0.45, 0.0, 0.20, 1.0, duration: duration)
-    }
-
-    private func distanceFromActiveLine(for index: Int, activeLineIndex: Int?) -> Int {
-        guard let activeLineIndex else { return 4 }
-        return min(abs(index - activeLineIndex), 12)
-    }
-
     var body: some View {
-        let focusSpacerHeight = focusSpacerHeight(for: viewportHeight)
-        let trailingSpacerHeight = style == .widget
-            ? viewportHeight * (1 - lyricFocusAnchorY)
-            : focusSpacerHeight
-        let transitionAnimation = activeLineTransitionAnimation(duration: highlightTransitionDuration)
-
         ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: lineSpacing) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 Color.clear
-                    .frame(height: focusSpacerHeight)
+                    .frame(height: viewportHeight * focusAnchorY)
 
-                ForEach(lines.enumerated(), id: \.element.id) { index, line in
-                    lyricRow(
-                        line: line,
-                        distanceFromActiveLine: distanceFromActiveLine(for: index, activeLineIndex: activeLineIndex),
-                        transitionAnimation: transitionAnimation
-                    )
-                    .id(line.id)
+                ForEach(lines) { line in
+                    lyricRow(line, isActive: line.id == highlightedLineID)
                 }
 
                 Color.clear
-                    .frame(height: trailingSpacerHeight)
+                    .frame(height: viewportHeight * (1 - focusAnchorY))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .scrollTargetLayout()
         }
         .scrollIndicators(.hidden)
-        .scrollPosition($scrollPosition, anchor: UnitPoint(x: 0.5, y: lyricFocusAnchorY))
+        .scrollPosition($scrollPosition, anchor: focusAnchor)
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { newHeight in
-            if newHeight > 0 {
-                viewportHeight = newHeight
-                scrollToHighlightedLine(animated: false)
+            guard newHeight > 0 else { return }
+            viewportHeight = newHeight
+            if !isBrowsing { scrollToHighlightedLine(animated: false) }
+        }
+        .onAppear { scrollToHighlightedLine(animated: false) }
+        .onChange(of: highlightedLineID) {
+            if !isBrowsing { scrollToHighlightedLine(animated: true) }
+        }
+        .onChange(of: followResumeGeneration) {
+            if !isBrowsing { scrollToHighlightedLine(animated: true) }
+        }
+        .onScrollPhaseChange { _, phase in
+            guard style == .overlay else { return }
+            switch phase {
+            case .tracking, .interacting, .decelerating:
+                followResumeTask?.cancel()
+                isBrowsing = true
+            case .idle where isBrowsing:
+                scheduleFollowResume()
+            default:
+                break
             }
         }
-        .onAppear {
-            scrollToHighlightedLine(animated: false)
-        }
-        .onChange(of: highlightedLineID) { _, _ in
-            scrollToHighlightedLine(animated: true)
-        }
-        .onChange(of: lines) { _, _ in
-            scrollToHighlightedLine(animated: false)
+        .onDisappear {
+            followResumeTask?.cancel()
+            followResumeTask = nil
+            isBrowsing = false
         }
     }
 
     @ViewBuilder
-    private func lyricRow(line: LyricLine, distanceFromActiveLine: Int, transitionAnimation: Animation) -> some View {
-        let row = LyricLineRow(
-            line: line,
-            distanceFromActiveLine: distanceFromActiveLine,
-            isBlurEnabled: settings.lyricsBlurEnabled,
-            transitionAnimation: transitionAnimation,
-            style: style
-        )
-        if let onSeek {
-            Button { onSeek(line.time) } label: { row }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(distanceFromActiveLine == 0 ? .isSelected : [])
+    private func lyricRow(_ line: LyricLine, isActive: Bool) -> some View {
+        if style == .overlay && line.isInterlude {
+            if isActive {
+                InterludeDots()
+                    .frame(height: fontSize * 1.3)
+                    .padding(.bottom, 18)
+            } else {
+                Color.clear.frame(height: 0)
+            }
         } else {
-            row
+            let row = LyricLineRow(
+                line: line,
+                isActive: isActive,
+                isBlurEnabled: settings.lyricsBlurEnabled,
+                animation: transitionAnimation,
+                style: style,
+                fontSize: style == .widget ? 12 : fontSize,
+                focusY: viewportHeight * focusAnchorY,
+                falloff: max(viewportHeight * (style == .widget ? 0.75 : 0.55), 1)
+            )
+            if let onSeek {
+                Button {
+                    followResumeTask?.cancel()
+                    followResumeTask = nil
+                    isBrowsing = false
+                    onSeek(line.time)
+                    scroll(to: line.id, animated: true)
+                } label: {
+                    row
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isActive ? .isSelected : [])
+                .padding(.bottom, 18)
+            } else {
+                row
+            }
+        }
+    }
+
+    private func scheduleFollowResume() {
+        followResumeTask?.cancel()
+        followResumeTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            followResumeTask = nil
+            isBrowsing = false
+            followResumeGeneration &+= 1
         }
     }
 
     private func scrollToHighlightedLine(animated: Bool) {
-        let targetLineID = highlightedLineID ?? (style == .widget ? lines.first?.id : nil)
-        let performScroll = {
-            if let targetLineID {
-                scrollPosition.scrollTo(id: targetLineID, anchor: UnitPoint(x: 0.5, y: lyricFocusAnchorY))
+        scroll(to: highlightedLineID, animated: animated)
+    }
+
+    private func scroll(to lineID: LyricLine.ID?, animated: Bool) {
+        withAnimation(animated ? transitionAnimation : nil) {
+            if let lineID {
+                scrollPosition.scrollTo(id: lineID, anchor: focusAnchor)
             } else {
                 scrollPosition.scrollTo(edge: .top)
             }
         }
-        if animated && !reducesMotion {
-            withAnimation(.timingCurve(0.45, 0.0, 0.20, 1.0, duration: scrollTransitionDuration)) {
-                performScroll()
-            }
-        } else {
-            performScroll()
-        }
-    }
-
-    private func focusSpacerHeight(for viewportHeight: CGFloat) -> CGFloat {
-        if style == .widget { return viewportHeight * lyricFocusAnchorY }
-        let centeredSpacerHeight = viewportHeight * lyricFocusAnchorY
-        let compactHeightLimit = min(compactFocusSpacerHeight, viewportHeight * 0.28)
-        let compactRatio = min(max((viewportHeight - 600) / 180, 0), 1)
-
-        return compactHeightLimit + (centeredSpacerHeight - compactHeightLimit) * compactRatio
     }
 }
 
@@ -879,110 +981,95 @@ private struct LyricLineRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let line: LyricLine
-    let distanceFromActiveLine: Int
+    let isActive: Bool
     let isBlurEnabled: Bool
-    let transitionAnimation: Animation
+    let animation: Animation?
     let style: SyncedLyricsView.Style
+    let fontSize: CGFloat
+    let focusY: CGFloat
+    let falloff: CGFloat
 
     var body: some View {
-        let text = Text(line.text)
-            .font(.system(size: style == .widget ? 12 : 24, weight: .semibold))
-            .lineSpacing(style == .widget ? 2 : 8)
-            .foregroundStyle(foregroundColor)
-            .opacity(opacity)
+        let isWidget = style == .widget
+        let label = VStack(alignment: .leading, spacing: 6) {
+            Text(line.text)
+                .font(.system(size: fontSize, weight: .semibold))
+                .lineSpacing(isWidget ? 2 : 8)
+                .foregroundStyle(foregroundColor)
+
+            if !isWidget, let translation = line.translation {
+                Text(translation)
+                    .font(.system(size: fontSize * 0.7, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(minHeight: isWidget ? 25 : nil, alignment: .leading)
+        .scaleEffect(isWidget || isActive ? 1 : 0.96, anchor: .leading)
+        .animation(animation, value: isActive)
 
         Group {
             if isBlurEnabled {
-                text.blur(radius: blurRadius)
+                label.visualEffect { content, proxy in
+                    let distance = min(abs(proxy.frame(in: .scrollView).midY - focusY) / falloff, 1)
+                    return content
+                        .opacity(isActive || isWidget ? 1 : 0.62 - 0.37 * distance)
+                        .blur(radius: isActive ? 0 : (isWidget ? 1.4 : 2.6) * distance)
+                }
+            } else if !isWidget {
+                label.visualEffect { content, proxy in
+                    let distance = min(abs(proxy.frame(in: .scrollView).midY - focusY) / falloff, 1)
+                    return content.opacity(isActive ? 1 : 0.62 - 0.37 * distance)
+                }
             } else {
-                text
+                label
             }
         }
-        .frame(minHeight: style == .widget ? 25 : nil, alignment: .leading)
         .contentShape(Rectangle())
-        .animation(transitionAnimation, value: distanceFromActiveLine)
     }
 
     private var foregroundColor: Color {
         if style == .widget {
             let foreground: Color = colorScheme == .dark ? .white : .black
-            return distanceFromActiveLine == 0 ? foreground : foreground.opacity(0.78)
+            return isActive ? foreground : foreground.opacity(0.78)
         }
-        return distanceFromActiveLine == 0 ? .primary : .secondary
+        return isActive ? .primary : .secondary
+    }
+}
+
+private struct InterludeDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @Environment(SettingsManager.self) private var settings
+
+    var body: some View {
+        Group {
+            if reducesMotion {
+                dots
+            } else {
+                dots.phaseAnimator([false, true]) { content, expanded in
+                    content
+                        .opacity(expanded ? 0.95 : 0.45)
+                        .scaleEffect(expanded ? 1 : 0.85, anchor: .leading)
+                } animation: { _ in
+                    .easeInOut(duration: 0.9)
+                }
+            }
+        }
+        .accessibilityLabel(settings.text(.lyricsInterlude))
     }
 
-    private var blurRadius: CGFloat {
-        guard isBlurEnabled else { return 0 }
-        if style == .widget {
-            guard (2...5).contains(distanceFromActiveLine) else { return 0 }
-            return CGFloat(distanceFromActiveLine - 1) * 0.35
+    private var dots: some View {
+        HStack(spacing: 7) {
+            ForEach(0..<3) { _ in
+                Circle().fill(.primary).frame(width: 7, height: 7)
+            }
         }
-
-        switch distanceFromActiveLine {
-        case 0:
-            return 0
-        case 1:
-            return 0.25
-        case 2:
-            return 0.48
-        case 3:
-            return 0.70
-        case 4:
-            return 0.92
-        case 5:
-            return 1.14
-        case 6:
-            return 1.36
-        case 7:
-            return 1.58
-        case 8:
-            return 1.80
-        case 9:
-            return 2.02
-        case 10:
-            return 2.24
-        case 11:
-            return 2.42
-        default:
-            return 2.6
-        }
-    }
-
-    private var opacity: Double {
-        if style == .widget { return 1 }
-        switch distanceFromActiveLine {
-        case 0:
-            return 0.98
-        case 1:
-            return 0.62
-        case 2:
-            return 0.58
-        case 3:
-            return 0.54
-        case 4:
-            return 0.50
-        case 5:
-            return 0.46
-        case 6:
-            return 0.42
-        case 7:
-            return 0.38
-        case 8:
-            return 0.35
-        case 9:
-            return 0.32
-        case 10:
-            return 0.29
-        case 11:
-            return 0.27
-        default:
-            return 0.25
-        }
+        .accessibilityElement(children: .ignore)
     }
 }
 
 private struct PlainLyricsView: View {
     let lines: [String]
+    let fontSize: CGFloat
     @Environment(SettingsManager.self) private var settings
 
     var body: some View {
@@ -996,7 +1083,7 @@ private struct PlainLyricsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     ForEach(lines.enumerated(), id: \.offset) { _, line in
                         Text(line)
-                            .font(.system(size: 24, weight: .semibold))
+                            .font(.system(size: fontSize, weight: .semibold))
                             .lineSpacing(8)
                             .foregroundStyle(.secondary)
                             .opacity(0.72)
@@ -1031,13 +1118,13 @@ private struct LyricsInfoStateView: View {
 
 struct LyricsWindowView: View {
     @Environment(AudioPlayer.self) private var audioPlayer
-    @Environment(SettingsManager.self) private var settings
     @Environment(\.dismissWindow) private var dismissWindow
+    @State private var isFullScreen = false
 
     var body: some View {
         Group {
             if let currentSong = audioPlayer.currentSong {
-                LyricsOverlayView(song: currentSong) {
+                LyricsOverlayView(song: currentSong, isImmersiveFullScreen: isFullScreen) {
                     dismissWindow(id: "lyrics")
                 }
             } else {
@@ -1047,7 +1134,10 @@ struct LyricsWindowView: View {
             }
         }
         .frame(minWidth: 980, minHeight: 600)
+        .toolbarVisibility(isFullScreen && audioPlayer.currentSong != nil ? .hidden : .automatic, for: .windowToolbar)
         .background {
+            WindowFullScreenObserver(isFullScreen: $isFullScreen)
+                .frame(width: 0, height: 0)
             WindowFrameObserver(windowKind: .lyrics, enablesFullScreenPrimary: true)
                 .frame(width: 0, height: 0)
             PlaybackSpaceKeyHandler()

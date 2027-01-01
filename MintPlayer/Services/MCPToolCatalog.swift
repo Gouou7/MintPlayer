@@ -56,7 +56,7 @@ enum MCPToolCatalog {
 
     private static let playbackTools = [
         tool(.getPlaybackState, "Get the current playback state.", [:], readOnly: true),
-        tool(.getCurrentLyrics, "Get the full displayed lyrics of the current song, using the app's lyrics settings.", [:], readOnly: true),
+        tool(.getCurrentLyrics, "Get the full lyrics of the current song using the app's lyrics settings. Synced lines can include translations.", [:], readOnly: true),
         tool(.playSong, "Play a song now and preserve the existing upcoming songs.", [
             "song_id": uuid
         ], required: ["song_id"]),

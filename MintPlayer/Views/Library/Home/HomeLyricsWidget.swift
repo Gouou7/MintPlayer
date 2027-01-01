@@ -88,7 +88,7 @@ struct HomeLyricsWidget: View {
             case .loading:
                 loading
             case .synced(let lines):
-                if lines.count <= 2 {
+                if lines.count <= 2, !lines.contains(where: \.isInterlude) {
                     VStack(spacing: isCompact ? 4 : 6) {
                         ForEach(lines) { line in
                             Text(line.text)

@@ -134,6 +134,19 @@ struct LibrarySettingsView: View {
                 }
             }
 
+            Picker(selection: $settings.lyricsBackgroundStyle) {
+                ForEach(LyricsBackgroundStyle.allCases, id: \.self) { style in
+                    Text(settings.text(style.titleKey)).tag(style)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.text(.lyricsBackground))
+                    Text(settings.text(.lyricsBackgroundDescription))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Toggle(isOn: $settings.lyricsBlurEnabled) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(settings.text(.lyricsBlurEffect))
