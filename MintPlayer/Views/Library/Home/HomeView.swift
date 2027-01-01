@@ -98,24 +98,7 @@ struct HomeView: View {
                 .zIndex(1)
             }
 
-            if let selectedArtist {
-                ArtistDetailView(
-                    artist: selectedArtist,
-                    artistArtworkTransitionNamespace: homeArtistArtworkNamespace,
-                    artistArtworkTransitionID: selectedArtist.id,
-                    albumArtworkTransitionNamespace: homeArtistAlbumArtworkNamespace,
-                    activeTransitionAlbumID: selectedAlbum?.id
-                ) { album in
-                    withAnimation(detailTransitionAnimation) {
-                        selectedAlbum = album
-                    }
-                }
-                .opacity(selectedAlbum == nil ? 1 : 0)
-                .allowsHitTesting(selectedAlbum == nil)
-                .accessibilityHidden(selectedAlbum != nil)
-                .transition(.opacity)
-                .zIndex(2)
-            }
+            artistDetail
 
             if let selectedAlbum {
                 AlbumDetailView(
@@ -183,6 +166,28 @@ struct HomeView: View {
         }
         .onChange(of: albumFilter) { _, _ in
             refreshExploreAlbums()
+        }
+    }
+
+    @ViewBuilder
+    private var artistDetail: some View {
+        if let selectedArtist {
+            ArtistDetailView(
+                artist: selectedArtist,
+                artistArtworkTransitionNamespace: homeArtistArtworkNamespace,
+                artistArtworkTransitionID: selectedArtist.id,
+                albumArtworkTransitionNamespace: homeArtistAlbumArtworkNamespace,
+                activeTransitionAlbumID: selectedAlbum?.id
+            ) { album in
+                withAnimation(detailTransitionAnimation) {
+                    selectedAlbum = album
+                }
+            }
+            .opacity(selectedAlbum == nil ? 1 : 0)
+            .allowsHitTesting(selectedAlbum == nil)
+            .accessibilityHidden(selectedAlbum != nil)
+            .transition(.opacity)
+            .zIndex(2)
         }
     }
 
