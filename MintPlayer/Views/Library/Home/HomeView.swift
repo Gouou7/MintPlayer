@@ -68,68 +68,7 @@ struct HomeView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
-            Group {
-                if isSearching {
-                    searchResults
-                } else {
-                    overview
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .opacity(isShowingDetail ? 0 : 1)
-            .offset(x: activeSongListDetail != nil && selectedArtist == nil && selectedAlbum == nil && !reducesMotion ? -36 : 0)
-            .allowsHitTesting(!isShowingDetail)
-            .accessibilityHidden(isShowingDetail)
-            .zIndex(0)
-
-            if let detail = activeSongListDetail {
-                HomeSongListDetailView(
-                    detail: detail,
-                    recentSongs: Array(recentSongs.prefix(recentSongsDetailLimit)),
-                    mostPlayedSongs: mostPlayedSongs,
-                    showsToolbarControls: selectedArtist == nil && selectedAlbum == nil && !isPlayerOverlayPresented
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .opacity(selectedArtist == nil && selectedAlbum == nil ? 1 : 0)
-                .allowsHitTesting(selectedArtist == nil && selectedAlbum == nil)
-                .accessibilityHidden(selectedArtist != nil || selectedAlbum != nil)
-                .transition(songListDetailTransition)
-                .zIndex(1)
-            }
-
-            artistDetail
-
-            if let selectedAlbum {
-                AlbumDetailView(
-                    album: selectedAlbum,
-                    artworkTransitionNamespace: selectedArtist == nil ? homeAlbumArtworkNamespace : homeArtistAlbumArtworkNamespace,
-                    artworkTransitionID: selectedAlbum.id
-                )
-                .transition(.opacity)
-                .zIndex(3)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .librarySearchable(isEnabled: !isShowingDetail, text: $searchText, prompt: settings.text(.searchSongs))
-        .navigationTitle(currentNavigationTitle)
-        .toolbar {
-            if isShowingDetail && !isPlayerOverlayPresented {
-                ToolbarItem(placement: .navigation) {
-                    Button(action: navigateBack) {
-                        Label(settings.text(.back), systemImage: "chevron.left")
-                    }
-                    .labelStyle(.iconOnly)
-                    .keyboardShortcut("[", modifiers: .command)
-                    .help(settings.text(.back))
-                }
-            }
-            if !isShowingDetail && isSearching && !isPlayerOverlayPresented {
-                ToolbarItem(placement: .primaryAction) {
-                    SongSortButton(sortOrder: $sortOrder)
-                }
-            }
-        }
+        pageContent
         .fileImporter(
             isPresented: $isFolderImporterPresented,
             allowedContentTypes: [.folder],
@@ -169,6 +108,69 @@ struct HomeView: View {
         }
     }
 
+    private var pageContent: some View {
+        ZStack(alignment: .topLeading) {
+            libraryContent
+            songListDetail
+            artistDetail
+            albumDetail
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .librarySearchable(isEnabled: !isShowingDetail, text: $searchText, prompt: settings.text(.searchSongs))
+        .navigationTitle(currentNavigationTitle)
+        .toolbar {
+            if isShowingDetail && !isPlayerOverlayPresented {
+                ToolbarItem(placement: .navigation) {
+                    Button(action: navigateBack) {
+                        Label(settings.text(.back), systemImage: "chevron.left")
+                    }
+                    .labelStyle(.iconOnly)
+                    .keyboardShortcut("[", modifiers: .command)
+                    .help(settings.text(.back))
+                }
+            }
+            if !isShowingDetail && isSearching && !isPlayerOverlayPresented {
+                ToolbarItem(placement: .primaryAction) {
+                    SongSortButton(sortOrder: $sortOrder)
+                }
+            }
+        }
+    }
+
+    private var libraryContent: some View {
+        Group {
+            if isSearching {
+                searchResults
+            } else {
+                overview
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .opacity(isShowingDetail ? 0 : 1)
+        .offset(x: activeSongListDetail != nil && selectedArtist == nil && selectedAlbum == nil && !reducesMotion ? -36 : 0)
+        .allowsHitTesting(!isShowingDetail)
+        .accessibilityHidden(isShowingDetail)
+        .zIndex(0)
+    }
+
+    @ViewBuilder
+    private var songListDetail: some View {
+        if let detail = activeSongListDetail {
+            HomeSongListDetailView(
+                detail: detail,
+                recentSongs: Array(recentSongs.prefix(recentSongsDetailLimit)),
+                mostPlayedSongs: mostPlayedSongs,
+                showsToolbarControls: selectedArtist == nil && selectedAlbum == nil && !isPlayerOverlayPresented
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .opacity(selectedArtist == nil && selectedAlbum == nil ? 1 : 0)
+            .allowsHitTesting(selectedArtist == nil && selectedAlbum == nil)
+            .accessibilityHidden(selectedArtist != nil || selectedAlbum != nil)
+            .transition(songListDetailTransition)
+            .zIndex(1)
+        }
+    }
+
     @ViewBuilder
     private var artistDetail: some View {
         if let selectedArtist {
@@ -188,6 +190,20 @@ struct HomeView: View {
             .accessibilityHidden(selectedAlbum != nil)
             .transition(.opacity)
             .zIndex(2)
+        }
+    }
+
+    @ViewBuilder
+    private var albumDetail: some View {
+        if let selectedAlbum {
+            let artworkNamespace = selectedArtist == nil ? homeAlbumArtworkNamespace : homeArtistAlbumArtworkNamespace
+            AlbumDetailView(
+                album: selectedAlbum,
+                artworkTransitionNamespace: artworkNamespace,
+                artworkTransitionID: selectedAlbum.id
+            )
+            .transition(.opacity)
+            .zIndex(3)
         }
     }
 
