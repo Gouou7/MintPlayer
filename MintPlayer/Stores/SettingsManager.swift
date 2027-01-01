@@ -543,9 +543,7 @@ enum L10n {
         case next
         case repeatMode
         case noLyrics
-        case noLyricsFile
         case lyricsUnavailable
-        case emptyLyrics
         case noSongPlaying
         case close
         case showSidebar
@@ -841,9 +839,7 @@ enum L10n {
         .next: "Next Song",
         .repeatMode: "Repeat",
         .noLyrics: "No Lyrics",
-        .noLyricsFile: "No matching .lrc file was found next to the audio file.",
         .lyricsUnavailable: "Lyrics Unavailable",
-        .emptyLyrics: "The lyrics file contains no lyrics.",
         .noSongPlaying: "No song selected",
         .close: "Close",
         .showSidebar: "Show Sidebar",
@@ -1126,10 +1122,8 @@ enum L10n {
         .previous: "上一首",
         .next: "下一首",
         .repeatMode: "循环",
-        .noLyrics: "暂无歌词",
-        .noLyricsFile: "音频文件所在的文件夹中没有同名的 .lrc 文件。",
+        .noLyrics: "无歌词",
         .lyricsUnavailable: "歌词不可用",
-        .emptyLyrics: "歌词文件中没有可显示的内容。",
         .noSongPlaying: "未选择歌曲",
         .close: "关闭",
         .showSidebar: "显示侧栏",

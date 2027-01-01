@@ -109,7 +109,7 @@ struct HomeLyricsWidget: View {
                 }
             case .plainText(let lines):
                 if lines.isEmpty {
-                    message(title: settings.text(.noLyrics), detail: settings.text(.emptyLyrics))
+                    message(title: settings.text(.noLyrics))
                 } else {
                     ScrollView(.vertical) {
                         VStack(alignment: .leading, spacing: isCompact ? 6 : 10) {
@@ -126,7 +126,7 @@ struct HomeLyricsWidget: View {
                     .mask { edgeFade }
                 }
             case .missing:
-                message(title: settings.text(.noLyrics), detail: settings.text(.noLyricsFile))
+                message(title: settings.text(.noLyrics))
             case .failed(let detail):
                 message(title: settings.text(.lyricsUnavailable), detail: detail)
             }
@@ -171,23 +171,31 @@ struct HomeLyricsWidget: View {
         ], startPoint: .top, endPoint: .bottom)
     }
 
-    private func message(title: String, detail: String) -> some View {
-        VStack(spacing: isCompact ? 5 : 8) {
+    @ViewBuilder
+    private func message(title: String, detail: String? = nil) -> some View {
+        let label = VStack(spacing: isCompact ? 5 : 8) {
             Image(systemName: "text.quote")
                 .font(.system(size: isCompact ? 16 : 20))
                 .accessibilityHidden(true)
             Text(title)
                 .font(isCompact ? .subheadline.weight(.semibold) : .headline)
-            Text(detail)
-                .font(isCompact ? .caption2 : .caption)
-                .foregroundStyle(lyricsForeground.opacity(0.78))
-                .lineLimit(isCompact ? 2 : 3)
+            if let detail {
+                Text(detail)
+                    .font(isCompact ? .caption2 : .caption)
+                    .foregroundStyle(lyricsForeground.opacity(0.78))
+                    .lineLimit(isCompact ? 2 : 3)
+            }
         }
         .foregroundStyle(lyricsForeground)
         .multilineTextAlignment(.center)
         .padding(isCompact ? 10 : 16)
-        .help(detail)
         .accessibilityElement(children: .combine)
+
+        if let detail {
+            label.help(detail)
+        } else {
+            label
+        }
     }
 
     private struct LyricsRequest: Hashable {

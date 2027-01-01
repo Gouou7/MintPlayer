@@ -429,7 +429,7 @@ struct LyricsOverlayView: View {
         case .missing:
             LyricsInfoStateView(
                 title: settings.text(.noLyrics),
-                detail: settings.text(.noLyricsFile)
+                titleFont: .system(size: fontSize, weight: .semibold)
             )
         case .failed(let message):
             LyricsInfoStateView(
@@ -1143,7 +1143,7 @@ private struct PlainLyricsView: View {
         if lines.isEmpty {
             LyricsInfoStateView(
                 title: settings.text(.noLyrics),
-                detail: settings.text(.emptyLyrics)
+                titleFont: .system(size: fontSize, weight: .semibold)
             )
         } else {
             ScrollView(.vertical) {
@@ -1166,18 +1166,21 @@ private struct PlainLyricsView: View {
 
 private struct LyricsInfoStateView: View {
     let title: String
-    let detail: String
+    var detail: String? = nil
+    var titleFont: Font = .system(size: 34, weight: .bold)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title)
-                .font(.system(size: 34, weight: .bold))
+                .font(titleFont)
                 .foregroundStyle(.primary)
 
-            Text(detail)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if let detail {
+                Text(detail)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
