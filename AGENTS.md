@@ -81,8 +81,9 @@ Mint Player 是原生 macOS 本地音乐播放器，使用 Swift 与 SwiftUI，�
 - 封面和背景图片之间直接交叉淡入淡出（使用 `withAnimation(_:completion:)` 清理过渡图）。缺少封面时过渡到灰色占位图和灰色背景；不要显示空白帧或上一首歌曲的图片。
 - 内嵌歌词期间，资料库保持挂载，禁用交互并从辅助功能树中隐藏，以保留侧栏、滚动、选择和导航状态。`EmbeddedLyricsSlideHost` 用 Core Animation 过渡整页，并在两个宿主间用独立图层衔接封面。系统启用「减少动态效果」时使用整页透明度过渡，工具栏继续由 SwiftUI 管理。
 - 在 `MainView` 中由所属的 `SidebarView` 有条件地移除侧栏切换按钮，使用 `.toolbar(removing: isLyricsMounted ? .sidebarToggle : nil)`。永久移除会破坏正常侧栏行为。页面工具栏项目必须遵守 `isPlayerOverlayPresented`。
-- 内嵌歌词使用原生工具栏修饰符（`.toolbar(removing:)`、`.toolbarBackgroundVisibility`、`.toolbarVisibility`）控制标题与工具栏显隐，仅保留精简的 `WindowFullScreenObserver` 监听 AppKit 全屏通知；全屏关闭操作使用系统 `.buttonStyle(.glass)` 圆形按钮。
+- 内嵌歌词使用原生工具栏修饰符（`.toolbar(removing:)`、`.toolbarBackgroundVisibility`、`.toolbarVisibility`）控制标题、工具栏背景透明与全屏显隐，并在全屏展开期间保留不可见的占位工具栏项（配合 `.sharedBackgroundVisibility(.hidden)`），避免 `NSToolbar` 清空导致 `NSToolbarFullScreenWindow` 跳动与关闭后工具栏内容丢失。全屏关闭操作使用系统 `.buttonStyle(.glass)` 圆形按钮。
 - 窗口模式的关闭操作放在工具栏尾部，在 `.automatic` 项目前添加 `ToolbarSpacer(.flexible)`。macOS 不支持 `.topBarTrailing`，语义位置也不能保证尾部对齐。
+- 主窗口原生全屏时，隐藏的工具栏仍可能拦截顶部点击。`FullScreenToolbarMousePassthrough` 通过 AppKit 命中检测识别主窗口上方的 `NSToolbarFullScreenWindow`，仅在内嵌歌词挂载期间让该窗口忽略鼠标事件，关闭歌词或退出全屏时恢复。
 
 ## MCP 服务
 

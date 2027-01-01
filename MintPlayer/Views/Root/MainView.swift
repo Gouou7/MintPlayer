@@ -29,39 +29,40 @@ struct MainView: View {
     private var isLyricsMounted: Bool { embeddedLyricsPhase != .closed }
 
     var body: some View {
-        NativeLibrarySplitView(
-            columnVisibility: $columnVisibility,
-            minimumDetailWidth: playerBarWidth
-        ) {
-            SidebarView(selection: $selection)
-                .toolbar(removing: isLyricsMounted ? .sidebarToggle : nil)
-        } detail: {
-            ZStack(alignment: .bottom) {
-                contentView
-                    .safeAreaInset(edge: .top, spacing: 0) { LibraryActivityView() }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack {
+            NativeLibrarySplitView(
+                columnVisibility: $columnVisibility,
+                minimumDetailWidth: playerBarWidth
+            ) {
+                SidebarView(selection: $selection)
+                    .toolbar(removing: isLyricsMounted ? .sidebarToggle : nil)
+            } detail: {
+                ZStack(alignment: .bottom) {
+                    contentView
+                        .safeAreaInset(edge: .top, spacing: 0) { LibraryActivityView() }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                PlayerBarView(artworkTransition: reducesMotion ? nil : lyricsArtworkTransition) {
-                    showLyrics()
+                    PlayerBarView(artworkTransition: reducesMotion ? nil : lyricsArtworkTransition) {
+                        showLyrics()
+                    }
+                    .frame(width: playerBarWidth)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.bottom, 20)
                 }
-                .frame(width: playerBarWidth)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.bottom, 20)
-            }
-            .navigationTitle(isLyricsMounted ? "" : currentTitle)
-            .toolbar {
-                if !isLyricsMounted && isSidebarCollapsed {
-                    ToolbarItem(placement: .principal) {
-                        CollapsedSidebarNavigationPicker(selection: $selection)
+                .navigationTitle(currentTitle)
+                .toolbar {
+                    if !isLyricsMounted && isSidebarCollapsed {
+                        ToolbarItem(placement: .principal) {
+                            CollapsedSidebarNavigationPicker(selection: $selection)
+                        }
                     }
                 }
             }
-        }
-        .scrollEdgeEffectStyle(.automatic, for: .top)
-        .scrollEdgeEffectHidden(false, for: .top)
-        .disabled(isLyricsMounted)
-        .accessibilityHidden(isLyricsMounted)
-        .overlay {
+            .scrollEdgeEffectStyle(.automatic, for: .top)
+            .scrollEdgeEffectHidden(isLyricsMounted, for: .top)
+            .disabled(isLyricsMounted)
+            .accessibilityHidden(isLyricsMounted)
+
             if isLyricsMounted, let song = audioPlayer.currentSong {
                 EmbeddedLyricsSlideHost(
                     isPresented: embeddedLyricsPhase != .dismissing,
@@ -73,7 +74,7 @@ struct MainView: View {
                     embeddedLyricsContent(for: song)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea(.container, edges: .top)
+                .ignoresSafeArea(edges: .top)
             }
         }
         .environment(\.isPlayerOverlayPresented, isLyricsMounted)
@@ -81,18 +82,30 @@ struct MainView: View {
         .toolbarBackgroundVisibility(isLyricsMounted ? .hidden : .automatic, for: .windowToolbar)
         .toolbarVisibility(isLyricsMounted && isLyricsImmersiveFullScreen ? .hidden : .automatic, for: .windowToolbar)
         .toolbar {
-            if isLyricsMounted && !isLyricsImmersiveFullScreen {
-                ToolbarSpacer(.flexible)
+            if isLyricsMounted {
+                if !isLyricsImmersiveFullScreen {
+                    ToolbarSpacer(.flexible)
+                }
 
                 ToolbarItem(id: "embeddedLyrics.close", placement: .automatic) {
-                    Button(action: dismissEmbeddedLyrics) {
-                        Label(settings.text(.close), systemImage: "chevron.down")
+                    if isLyricsImmersiveFullScreen {
+                        // Keep a non-interactive placeholder so NSToolbar never becomes empty in full screen,
+                        // which otherwise collapses NSToolbarFullScreenWindow and leaves it blank on dismiss.
+                        Color.clear
+                            .frame(width: 1, height: 28)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    } else {
+                        Button(action: dismissEmbeddedLyrics) {
+                            Label(settings.text(.close), systemImage: "chevron.down")
+                        }
+                        .labelStyle(.iconOnly)
+                        .environment(\.colorScheme, .dark)
+                        .help(settings.text(.close))
+                        .accessibilityLabel(settings.text(.close))
                     }
-                    .labelStyle(.iconOnly)
-                    .environment(\.colorScheme, .dark)
-                    .help(settings.text(.close))
-                    .accessibilityLabel(settings.text(.close))
                 }
+                .sharedBackgroundVisibility(isLyricsImmersiveFullScreen ? .hidden : .automatic)
             }
         }
         .focusedSceneValue(\.isFolderImporterPresented, $isFolderImporterPresented)
@@ -113,6 +126,10 @@ struct MainView: View {
         .background {
             WindowFullScreenObserver(isFullScreen: $isLyricsImmersiveFullScreen)
                 .frame(width: 0, height: 0)
+            if isLyricsMounted && isLyricsImmersiveFullScreen {
+                FullScreenToolbarMousePassthrough()
+                    .frame(width: 0, height: 0)
+            }
             PlaybackSpaceKeyHandler()
                 .frame(width: 0, height: 0)
         }
@@ -502,6 +519,76 @@ private struct EmbeddedLyricsSlideHost<Content: View>: NSViewRepresentable {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct FullScreenToolbarMousePassthrough: NSViewRepresentable {
+    func makeNSView(context: Context) -> Monitor { Monitor() }
+
+    func updateNSView(_ nsView: Monitor, context: Context) {}
+
+    static func dismantleNSView(_ nsView: Monitor, coordinator: ()) {
+        nsView.stopObserving()
+    }
+
+    final class Monitor: NSView {
+        private weak var toolbarWindow: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stopObserving()
+            guard let window else { return }
+
+            let center = NotificationCenter.default
+            for name in [NSWindow.didUpdateNotification, NSWindow.didEnterFullScreenNotification] {
+                center.addObserver(self, selector: #selector(windowDidUpdate(_:)), name: name, object: window)
+            }
+            for name in [NSWindow.willExitFullScreenNotification, NSWindow.willCloseNotification] {
+                center.addObserver(self, selector: #selector(windowWillCloseOrExitFullScreen(_:)), name: name, object: window)
+            }
+            updateToolbarMouseHandling()
+        }
+
+        func stopObserving() {
+            NotificationCenter.default.removeObserver(self)
+            restoreToolbarMouseHandling()
+        }
+
+        @objc private func windowDidUpdate(_ notification: Notification) {
+            updateToolbarMouseHandling()
+        }
+
+        @objc private func windowWillCloseOrExitFullScreen(_ notification: Notification) {
+            stopObserving()
+        }
+
+        private func updateToolbarMouseHandling() {
+            guard let window, window.styleMask.contains(.fullScreen) else { return }
+            if let toolbarWindow, toolbarWindow.isVisible {
+                if !toolbarWindow.ignoresMouseEvents { toolbarWindow.ignoresMouseEvents = true }
+                return
+            }
+            restoreToolbarMouseHandling()
+
+            let frame = window.frame
+            let contentTop = window.convertToScreen(window.contentLayoutRect).maxY
+            guard contentTop < frame.maxY else { return }
+            let point = NSPoint(x: frame.midX + frame.width / 4, y: (contentTop + frame.maxY) / 2)
+            let number = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+
+            // Verify the detached toolbar is directly above this window before changing its hit testing.
+            guard let toolbar = NSApp.window(withWindowNumber: number),
+                  NSStringFromClass(type(of: toolbar)) == "NSToolbarFullScreenWindow",
+                  NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: number) == window.windowNumber else { return }
+
+            toolbarWindow = toolbar
+            toolbar.ignoresMouseEvents = true
+        }
+
+        private func restoreToolbarMouseHandling() {
+            toolbarWindow?.ignoresMouseEvents = false
+            toolbarWindow = nil
         }
     }
 }
